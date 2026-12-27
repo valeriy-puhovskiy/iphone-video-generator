@@ -33,15 +33,6 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Compile check (simulator, no signing)
-        run: |
-          xcodebuild \
-            -project IPhoneVideoGenerator.xcodeproj \
-            -scheme IPhoneVideoGenerator \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
       - name: Build unsigned device app
         run: |
           xcodebuild \

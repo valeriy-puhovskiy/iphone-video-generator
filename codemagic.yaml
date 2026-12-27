@@ -12,14 +12,6 @@ workflows:
         script: bash Scripts/fetch-mirage.sh
       - name: Generate Xcode project
         script: xcodegen generate
-      - name: Compile check (simulator, no signing)
-        script: |
-          xcodebuild \
-            -project IPhoneVideoGenerator.xcodeproj \
-            -scheme IPhoneVideoGenerator \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build
       - name: Build unsigned device app
         script: |
           xcodebuild \
