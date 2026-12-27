@@ -47,6 +47,7 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 <button id="reset">בטל / התחל מחדש</button>
 <p class="small" id="footNote"></p>
 <p class="small" id="promptUsed"></p>
+<details><summary class="small">פרטי בדיקה (debug)</summary><pre class="small" id="debugStats" style="white-space:pre-wrap"></pre></details>
 </main>
 <script>
 "use strict";
@@ -211,7 +212,7 @@ await new Promise((res,rej)=>{const s=document.createElement("script");
 s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.webgpu.min.js";
 s.onload=res;s.onerror=()=>rej(new Error("טעינת מנוע ה־GPU נכשלה"));document.head.appendChild(s);});
 ort.env.wasm.wasmPaths="https://unpkg.com/onnxruntime-web@1.29.0/dist/";
-ort.env.wasm.numThreads=IS_DESKTOP?4:1;
+ort.env.wasm.numThreads=1;
 ortLoaded=true;}
 async function makeSession(group){
 await loadOrt();
@@ -223,13 +224,38 @@ const graph=await cachedBuffer(FILES[group][0]);
 const data=await cachedBuffer(FILES[group][1]);
 return await ort.InferenceSession.create(graph,{
 executionProviders:["webgpu"],
-graphOptimizationLevel:IS_DESKTOP?"basic":"disabled",
-enableCpuMemArena:IS_DESKTOP,
-enableMemPattern:IS_DESKTOP,
+graphOptimizationLevel:"all",
+enableCpuMemArena:false,
+enableMemPattern:false,
 executionMode:"sequential",
 interOpNumThreads:1,
-intraOpNumThreads:IS_DESKTOP?4:1,
+intraOpNumThreads:1,
 externalData:[{path:FILES[group][1],data:new Uint8Array(data)}]});}
+
+
+// ---------- frame stats / black detection ----------
+const debugLines=[];
+function logStats(label,arr,isF16){
+let mn=Infinity,mx=-Infinity,sum=0,n=arr.length,step=Math.max(1,(n/65536)|0),cnt=0;
+for(let i=0;i<n;i+=step){const v=isF16?f16ToF32(arr[i]):arr[i];
+if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;cnt++;}
+const mean=sum/cnt;
+debugLines.push(label+": min="+mn.toFixed(4)+" max="+mx.toFixed(4)+" mean="+mean.toFixed(4));
+const el=$("debugStats");if(el)el.textContent=debugLines.join("\n");
+return{min:mn,max:mx,mean};}
+function decodeToCanvas(img,full,fctx){
+const plane=512*512,px=fctx.createImageData(512,512);
+let mn=255,mx=0,sum=0;
+for(let i=0;i<plane;i++){
+for(let c=0;c<3;c++){
+const v=Math.max(0,Math.min(255,Math.round(f16ToF32(img[c*plane+i])*255)));
+px.data[i*4+c]=v;if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;}
+px.data[i*4+3]=255;}
+fctx.putImageData(px,0,0);
+const mean=sum/(plane*3);
+debugLines.push("pixels: min="+mn+" max="+mx+" mean="+mean.toFixed(2));
+const el=$("debugStats");if(el)el.textContent=debugLines.join("\n");
+return{min:mn,max:mx,mean,black:mx<8||mean<1};}
 
 // ---------- stage machine ----------
 function stageList(job){
@@ -284,13 +310,10 @@ const ctx=canvas.getContext("2d");
 for(let f=stage.frame;f<Math.min(stage.frame+2,job.frames);f++){
 const latent=await kvGet("latent-"+f);
 const out=await vae.run({latent:new ort.Tensor("float16",latent,[1,4,64,64])});
-const img=out.image.data,plane=512*512,px=fctx.createImageData(512,512);
-for(let i=0;i<plane;i++){
-px.data[i*4]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[i])*255)));
-px.data[i*4+1]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[plane+i])*255)));
-px.data[i*4+2]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[2*plane+i])*255)));
-px.data[i*4+3]=255;}
-fctx.putImageData(px,0,0);ctx.drawImage(full,0,0,OUT,OUT);
+logStats("vae image f"+f,out.image.data,true);
+const st=decodeToCanvas(out.image.data,full,fctx);
+if(st.black)throw new Error("הפריים יצא שחור (max="+st.max+", mean="+st.mean.toFixed(2)+"). פתח 'פרטי בדיקה' ושלח צילום מסך.");
+ctx.drawImage(full,0,0,OUT,OUT);
 const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));
 await kvSet("frame-"+f,blob);await kvDel("latent-"+f);}
 try{await vae.release();}catch(e){}}
@@ -452,12 +475,11 @@ for(let i=0;i<emb.length;i++)emb[i]=f32ToF16(cout.encoder_hidden_states.data[i])
 try{await clip.release();}catch(e){}
 setStatus("טוען את מנוע היצירה על ה־GPU…");
 const unet=await makeSession("unet");
-const vae=await makeSession("vae");
 const seedA=(Math.random()*1e9)|0,seedB=(Math.random()*1e9)|0,N=4*64*64;
 const noiseA=gaussian(seedA,N),noiseB=gaussian(seedB,N);
 const full=document.createElement("canvas");full.width=512;full.height=512;
 const fctx=full.getContext("2d");
-const frameBlobs=[],frameTimes=[];const genT0=performance.now();
+const frameBlobs=[],frameTimes=[],latents=[];const genT0=performance.now();
 for(let f=0;f<frames;f++){
 const ft0=performance.now();
 const t=frames===1?0:f/(frames-1),ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
@@ -468,26 +490,34 @@ timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
 encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
 const pred=out.noise_pred.data,latent=new Uint16Array(N);
 for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*f16ToF32(pred[i]));
-const vout=await vae.run({latent:new ort.Tensor("float16",latent,[1,4,64,64])});
-const img=vout.image.data,plane=512*512,px=fctx.createImageData(512,512);
-for(let i=0;i<plane;i++){
-px.data[i*4]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[i])*255)));
-px.data[i*4+1]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[plane+i])*255)));
-px.data[i*4+2]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[2*plane+i])*255)));
-px.data[i*4+3]=255;}
-fctx.putImageData(px,0,0);
-const blob=await new Promise(r=>full.toBlob(r,"image/jpeg",0.88));
-frameBlobs.push(blob);
+if(f===0){logStats("clip emb",cout.encoder_hidden_states.data,false);
+logStats("unet pred f0",pred,true);logStats("latent f0",latent,true);}
+latents.push(latent);
+const blob=null;
 const frameSec=(performance.now()-ft0)/1000;frameTimes.push(frameSec);
 const avg=frameTimes.reduce((a,b)=>a+b,0)/frameTimes.length;
 measuredFrameSec=avg;try{localStorage.setItem("vg-frame-sec",String(avg));}catch(e){}
 const remaining=(frames-f-1)*avg+seconds+2,elapsed=(performance.now()-genT0)/1000;
 const bar=$("bar");bar.hidden=false;bar.value=Math.round(100*(f+1)/frames);
-$("stage").innerHTML="";const im=document.createElement("img");im.src=URL.createObjectURL(blob);
-$("stage").appendChild(im);
+$("stage").innerHTML="<div>יוצר פריימים על ה־GPU… "+(f+1)+"/"+frames+"</div>";
 setStatus("🎞 פריים "+(f+1)+" מתוך "+frames+" · פריים ראשון נמדד: "+frameTimes[0].toFixed(1)+" שניות · ממוצע "+avg.toFixed(1)+" שניות לפריים<br>עברו "+fmtTime(elapsed)+" · <b>נותרו "+fmtTime(remaining)+"</b> (מחושב מהמדידה האמיתית על ה־GPU שלך)");
 updateEstimate();}
-try{await unet.release();await vae.release();}catch(e){}
+try{await unet.release();}catch(e){}
+setStatus("מפענח את הפריימים לתמונות…");
+const vae=await makeSession("vae");
+let blackCount=0;
+for(let f=0;f<frames;f++){
+const vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});
+if(f===0)logStats("vae image f0",vout.image.data,true);
+const st=decodeToCanvas(vout.image.data,full,fctx);
+if(st.black)blackCount++;
+frameBlobs.push(await new Promise(r=>full.toBlob(r,"image/jpeg",0.88)));
+$("stage").innerHTML="";const im=document.createElement("img");
+im.src=URL.createObjectURL(frameBlobs[f]);$("stage").appendChild(im);
+setStatus("🖼 פענוח פריים "+(f+1)+" מתוך "+frames);}
+try{await vae.release();}catch(e){}
+if(blackCount===frames)throw new Error("כל הפריימים יצאו שחורים. פתח למטה 'פרטי בדיקה (debug)' ושלח צילום מסך של המספרים.");
+if(blackCount>0)setStatus("⚠ "+blackCount+" פריימים יצאו שחורים מתוך "+frames+".",true);
 setStatus("מחבר את הפריימים לסרטון…");
 const blob=await assembleVideo(frameBlobs,{frames,seconds,fps});
 await showVideo(blob,videoName);}
