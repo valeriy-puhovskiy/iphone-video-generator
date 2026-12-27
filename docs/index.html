@@ -209,21 +209,23 @@ let ortLoaded=false;
 async function loadOrt(){
 if(ortLoaded)return;
 await new Promise((res,rej)=>{const s=document.createElement("script");
-s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.webgpu.min.js";
+s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.all.min.js";
 s.onload=res;s.onerror=()=>rej(new Error("טעינת מנוע ה־GPU נכשלה"));document.head.appendChild(s);});
 ort.env.wasm.wasmPaths="https://unpkg.com/onnxruntime-web@1.29.0/dist/";
-ort.env.wasm.numThreads=1;
+ort.env.wasm.numThreads=Math.min(4,navigator.hardwareConcurrency||1);
 ortLoaded=true;}
-async function makeSession(group){
+async function makeSession(group,provider){
+provider=provider||"webgpu";
 await loadOrt();
+if(provider==="webgpu"){
 if(!navigator.gpu)throw new Error(IS_DESKTOP?"הדפדפן לא תומך ב־WebGPU. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
 const adapter=await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
 if(!adapter)throw new Error(IS_DESKTOP?"ה־GPU לא נגיש. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
-if(!adapter.features.has("shader-f16"))throw new Error("המכשיר לא תומך ב־shader-f16 שהמודל צריך.");
+if(!adapter.features.has("shader-f16"))throw new Error("המכשיר לא תומך ב־shader-f16 שהמודל צריך.");}
 const graph=await cachedBuffer(FILES[group][0]);
 const data=await cachedBuffer(FILES[group][1]);
 return await ort.InferenceSession.create(graph,{
-executionProviders:["webgpu"],
+executionProviders:[provider],
 graphOptimizationLevel:"all",
 enableCpuMemArena:false,
 enableMemPattern:false,
@@ -235,6 +237,7 @@ externalData:[{path:FILES[group][1],data:new Uint8Array(data)}]});}
 
 // ---------- frame stats / black detection ----------
 const debugLines=[];
+function hasNaN(arr,isF16){for(let i=0;i<arr.length;i++){const v=isF16?f16ToF32(arr[i]):arr[i];if(!isFinite(v))return true;}return false;}
 function logStats(label,arr,isF16){
 let mn=Infinity,mx=-Infinity,sum=0,n=arr.length,step=Math.max(1,(n/65536)|0),cnt=0;
 for(let i=0;i<n;i+=step){const v=isF16?f16ToF32(arr[i]):arr[i];
@@ -474,7 +477,7 @@ const emb=new Uint16Array(cout.encoder_hidden_states.data.length);
 for(let i=0;i<emb.length;i++)emb[i]=f32ToF16(cout.encoder_hidden_states.data[i]);
 try{await clip.release();}catch(e){}
 setStatus("טוען את מנוע היצירה על ה־GPU…");
-const unet=await makeSession("unet");
+let unet=await makeSession("unet"),unetProvider="webgpu";
 const seedA=(Math.random()*1e9)|0,seedB=(Math.random()*1e9)|0,N=4*64*64;
 const noiseA=gaussian(seedA,N),noiseB=gaussian(seedB,N);
 const full=document.createElement("canvas");full.width=512;full.height=512;
@@ -488,10 +491,21 @@ for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise
 const out=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
 timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
 encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
-const pred=out.noise_pred.data,latent=new Uint16Array(N);
+let pred=out.noise_pred.data;
+if(hasNaN(pred,true)&&unetProvider==="webgpu"){
+logStats("unet pred f"+f+" GPU NaN",pred,true);
+setStatus("⚠ ה־GPU החזיר תוצאה שבורה (NaN). עובר אוטומטית למצב CPU — איטי יותר, אבל עובד. מודד זמן מחדש…",true);
+try{await unet.release();}catch(e){}
+unet=await makeSession("unet","wasm");unetProvider="wasm";
+debugLines.push("fallback: unet wasm CPU");$("debugStats").textContent=debugLines.join("\n");
+const out2=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
+timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
+pred=out2.noise_pred.data;}
+const latent=new Uint16Array(N);
 for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*f16ToF32(pred[i]));
 if(f===0){logStats("clip emb",cout.encoder_hidden_states.data,false);
-logStats("unet pred f0",pred,true);logStats("latent f0",latent,true);}
+logStats("unet pred f0 ("+unetProvider+")",pred,true);logStats("latent f0",latent,true);}
 latents.push(latent);
 const blob=null;
 const frameSec=(performance.now()-ft0)/1000;frameTimes.push(frameSec);
@@ -504,11 +518,16 @@ setStatus("🎞 פריים "+(f+1)+" מתוך "+frames+" · פריים ראשו�
 updateEstimate();}
 try{await unet.release();}catch(e){}
 setStatus("מפענח את הפריימים לתמונות…");
-const vae=await makeSession("vae");
+let vae=await makeSession("vae"),vaeProvider="webgpu";
 let blackCount=0;
 for(let f=0;f<frames;f++){
-const vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});
-if(f===0)logStats("vae image f0",vout.image.data,true);
+let vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});
+if((hasNaN(vout.image.data,true))&&vaeProvider==="webgpu"){
+setStatus("⚠ המפענח על ה־GPU החזיר NaN. עובר למצב CPU…",true);
+try{await vae.release();}catch(e){}
+vae=await makeSession("vae","wasm");vaeProvider="wasm";
+vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});}
+if(f===0)logStats("vae image f0 ("+vaeProvider+")",vout.image.data,true);
 const st=decodeToCanvas(vout.image.data,full,fctx);
 if(st.black)blackCount++;
 frameBlobs.push(await new Promise(r=>full.toBlob(r,"image/jpeg",0.88)));
