@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>גנרטור סרטים על האייפון</title>
+<title>גנרטור סרטים על ה־GPU שלך</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#0b0b12;color:#f5f5f7;padding:20px 16px 40px}
 main{max-width:560px;margin:0 auto}h1{font-size:28px;margin:8px 0 4px}.sub{color:#b9b9c7;line-height:1.5}
@@ -26,8 +26,10 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 </head>
 <body>
 <main>
-<h1>🎬 גנרטור סרטים על האייפון</h1>
-<p class="sub">הסרטון נוצר על ה־GPU של האייפון שלך. כדי ש־Safari לא יקרוס, היצירה מחולקת לשלבים קטנים והדף נטען מחדש לבד בין שלב לשלב. אל תסגור את הדף.</p>
+<h1 id="title">🎬 גנרטור סרטים</h1>
+<p class="sub" id="subtitle"></p>
+<div id="gpuBox" style="display:none;background:#101826;border:1px solid #2b4a7a;border-radius:16px;padding:14px;line-height:1.7;margin:14px 0"></div>
+<button id="bench" style="display:none;width:100%;padding:14px;font-size:17px;font-weight:800;border-radius:14px;border:1px solid #2b4a7a;background:#16233a;color:#fff">🔎 בדוק את ה־GPU של המחשב</button>
 <label for="idea">על מה הסרטון?</label>
 <textarea id="idea">שועל כתום רץ על גגות בשקיעה</textarea>
 <label>כמה זמן הסרטון?</label>
@@ -40,10 +42,10 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 <div id="stage"><div>כאן יופיע הסרטון שלך</div></div>
 <div id="status"></div>
 <progress id="bar" value="0" max="100" hidden></progress>
-<button id="create">▶ צור סרטון על האייפון</button>
+<button id="create">▶ צור סרטון</button>
 <div class="row"><a id="download" hidden download="my-video.mp4">⬇ הורד סרטון</a><button id="wa" disabled>שלח לווטסאפ</button></div>
 <button id="reset">בטל / התחל מחדש</button>
-<p class="small">מודל קטן (~400MB) יורד פעם ראשונה ונשמר במכשיר. עדיף Wi-Fi ומטען. אם Safari מראה שגיאה, פתח את הקישור שוב — היצירה תמשיך מאותו שלב.</p>
+<p class="small" id="footNote"></p>
 <p class="small" id="promptUsed"></p>
 </main>
 <script>
@@ -56,11 +58,13 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
    reads exactly one copy from cache and the reload frees everything. */
 const HF="https://huggingface.co/utkucoban/NanoDiffuser/resolve/main/";
 const CACHE="nanodiffuser-v1";
-const OUT=320;
+let OUT=320;
+const IS_IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+const IS_DESKTOP=!IS_IOS;
 const $=id=>document.getElementById(id);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let seconds=2,videoBlob=null,videoName="my-video.mp4";
-const framesFor=s=>({2:8,4:12,6:16,10:24}[s]||8);
+const framesFor=s=>IS_DESKTOP?s*8:({2:8,4:12,6:16,10:24}[s]||8);
 
 // ---------- IndexedDB ----------
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open("vg-db",1);
@@ -77,14 +81,39 @@ const tx=db.transaction("kv","readwrite");tx.objectStore("kv").delete(k);
 tx.oncomplete=()=>res();tx.onerror=()=>res();});}
 
 // ---------- UI ----------
-function fmtTime(s){return s<90?"בערך "+Math.round(s)+" שניות":"בערך "+Math.round(s/60)+" דקות";}
+function fmtTime(s){if(s<90)return "בערך "+Math.max(1,Math.round(s))+" שניות";
+if(s<5400)return "בערך "+Math.round(s/60)+" דקות";
+return "בערך "+(s/3600).toFixed(1)+" שעות";}
+let benchGFLOPS=0,gpuDesc="",measuredFrameSec=0;
+try{measuredFrameSec=parseFloat(localStorage.getItem("vg-frame-sec")||"0")||0;}catch(e){}
 function updateEstimate(){const f=framesFor(seconds);
+if(IS_DESKTOP){
+let t="⏱ <b>זמן בנייה משוער לפי ה־GPU של המחשב שלך:</b><br>"+f+" פריימים (8 פריימים לשנייה).<br>";
+if(measuredFrameSec>0){t+="לפי מדידה אמיתית מהיצירה הקודמת ("+measuredFrameSec.toFixed(1)+" שניות לפריים): <b>"+fmtTime(f*measuredFrameSec+f/8+3)+"</b>.";}
+else if(benchGFLOPS>0){const lo=f*Math.max(0.5,450/benchGFLOPS),hi=f*Math.max(2,1800/benchGFLOPS);
+t+="לפי מבחן ה־GPU ("+Math.round(benchGFLOPS)+" GFLOPS): <b>"+fmtTime(lo)+" עד "+fmtTime(hi)+"</b>.<br>אחרי הפריים הראשון המדידה תהיה מדויקת והזמן יתעדכן חי.";}
+else t+="לחץ 'בדוק את ה־GPU של המחשב' או פשוט 'צור סרטון' — נמדוד את ה־GPU ונחשב זמן לפני היצירה המלאה.";
+t+="<br>בפעם הראשונה מתווספת הורדת מודל ~400MB (נשמר במחשב).";
+$("estimate").innerHTML=t;return;}
 $("estimate").innerHTML="⏱ בפעם הראשונה המודל יורד (~400MB, כמה דקות ב־Wi-Fi).<br>היצירה: "+
 f+" פריימים בשלבים קטנים עם טעינה מחדש אוטומטית, "+fmtTime(f*8)+" עד "+fmtTime(f*20)+".";}
+function initDeviceText(){
+if(IS_DESKTOP){OUT=512;
+$("title").textContent="🎬 גנרטור סרטים על המחשב";
+$("subtitle").textContent="הסרטון נוצר על ה־GPU של המחשב שלך (Chrome / Edge). נמדוד את מהירות ה־GPU, נחשב כמה זמן הבנייה תיקח, ונעדכן את הזמן חי תוך כדי יצירה.";
+$("create").textContent="▶ צור סרטון על המחשב";
+$("gpuBox").style.display="block";$("bench").style.display="block";
+$("gpuBox").innerHTML="🖥 בודק איזה GPU הדפדפן רואה…";
+$("footNote").textContent="מודל קטן (~400MB) יורד פעם ראשונה ונשמר במחשב. אם מופיע Intel במקום NVIDIA, אפשר לבחור ב־Windows: הגדרות ← מערכת ← צג ← גרפיקה ← Chrome/Edge ← ביצועים גבוהים.";
+}else{
+$("title").textContent="🎬 גנרטור סרטים על האייפון";
+$("subtitle").textContent="הסרטון נוצר על ה־GPU של האייפון שלך. כדי ש־Safari לא יקרוס, היצירה מחולקת לשלבים קטנים והדף נטען מחדש לבד בין שלב לשלב. אל תסגור את הדף.";
+$("create").textContent="▶ צור סרטון על האייפון";
+$("footNote").textContent="מודל קטן (~400MB) יורד פעם ראשונה ונשמר במכשיר. עדיף Wi-Fi ומטען. אם Safari מראה שגיאה, פתח את הקישור שוב — היצירה תמשיך מאותו שלב.";}}
 $("durations").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
 document.querySelectorAll("#durations button").forEach(x=>x.classList.remove("sel"));
 b.classList.add("sel");seconds=+b.dataset.sec;updateEstimate();});
-updateEstimate();
+initDeviceText();updateEstimate();
 function setStatus(t,err){$("status").innerHTML=err?'<span class="err">⚠ '+t+"</span>":t;}
 function showProgress(step,total,label){
 const b=$("progressBox");b.style.display="block";
@@ -182,24 +211,24 @@ await new Promise((res,rej)=>{const s=document.createElement("script");
 s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.webgpu.min.js";
 s.onload=res;s.onerror=()=>rej(new Error("טעינת מנוע ה־GPU נכשלה"));document.head.appendChild(s);});
 ort.env.wasm.wasmPaths="https://unpkg.com/onnxruntime-web@1.29.0/dist/";
-ort.env.wasm.numThreads=1;
+ort.env.wasm.numThreads=IS_DESKTOP?4:1;
 ortLoaded=true;}
 async function makeSession(group){
 await loadOrt();
-if(!navigator.gpu)throw new Error("ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
-const adapter=await navigator.gpu.requestAdapter();
-if(!adapter)throw new Error("ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
+if(!navigator.gpu)throw new Error(IS_DESKTOP?"הדפדפן לא תומך ב־WebGPU. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
+const adapter=await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
+if(!adapter)throw new Error(IS_DESKTOP?"ה־GPU לא נגיש. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
 if(!adapter.features.has("shader-f16"))throw new Error("המכשיר לא תומך ב־shader-f16 שהמודל צריך.");
 const graph=await cachedBuffer(FILES[group][0]);
 const data=await cachedBuffer(FILES[group][1]);
 return await ort.InferenceSession.create(graph,{
 executionProviders:["webgpu"],
-graphOptimizationLevel:"disabled",
-enableCpuMemArena:false,
-enableMemPattern:false,
+graphOptimizationLevel:IS_DESKTOP?"basic":"disabled",
+enableCpuMemArena:IS_DESKTOP,
+enableMemPattern:IS_DESKTOP,
 executionMode:"sequential",
 interOpNumThreads:1,
-intraOpNumThreads:1,
+intraOpNumThreads:IS_DESKTOP?4:1,
 externalData:[{path:FILES[group][1],data:new Uint8Array(data)}]});}
 
 // ---------- stage machine ----------
@@ -273,7 +302,7 @@ await kvSet("video",blob);await kvSet("videoName",videoName);}
 }
 
 async function assembleVideo(frameBlobs,job){
-const fps=job.frames/job.seconds;
+const fps=job.fps||job.frames/job.seconds;
 const canvas=document.createElement("canvas");canvas.width=OUT;canvas.height=OUT;
 const ctx=canvas.getContext("2d");
 let mime="";
@@ -301,7 +330,7 @@ $("stage").appendChild(v);
 const dl=$("download");dl.href=url;dl.download=videoName;dl.hidden=false;
 $("wa").disabled=false;$("bar").hidden=false;$("bar").value=100;
 $("progressBox").style.display="none";
-setStatus("✅ הסרטון מוכן! נוצר על האייפון שלך.");}
+setStatus(IS_DESKTOP?"✅ הסרטון מוכן! נוצר על ה־GPU של המחשב שלך.":"✅ הסרטון מוכן! נוצר על האייפון שלך.");}
 
 async function resume(){
 const job=await kvGet("job");
@@ -335,10 +364,141 @@ job.attempts=0;job.startedStage=-1;await kvSet("job",job);
 setStatus("לא הצליח בשלב '"+stage.label+"': "+(e&&e.message?e.message:e)+" — פתח את הקישור שוב כדי להמשיך מאותו שלב, או שלח צילום מסך.",true);
 $("create").disabled=false;}}
 
+
+// ---------- Desktop: GPU detect + real benchmark + measured ETA ----------
+async function gpuAdapter(){
+if(!navigator.gpu)throw new Error("הדפדפן לא תומך ב־WebGPU. פתח את הלינק ב־Chrome או Edge מעודכן.");
+const adapter=await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
+if(!adapter)throw new Error("לא נמצא GPU. פתח ב־Chrome/Edge ובדוק שהאצת חומרה פעילה בהגדרות הדפדפן.");
+let info=adapter.info||{};
+if((!info.vendor&&!info.description)&&adapter.requestAdapterInfo){try{info=await adapter.requestAdapterInfo();}catch(e){}}
+gpuDesc=[info.vendor,info.architecture,info.device,info.description].filter(Boolean).join(" · ")||"GPU (הדפדפן לא חושף שם)";
+return adapter;}
+async function runBenchmark(){
+const adapter=await gpuAdapter();
+const f16=adapter.features.has("shader-f16");
+$("gpuBox").innerHTML="🖥 GPU שהדפדפן רואה: <b>"+gpuDesc+"</b><br>shader-f16: "+(f16?"✅ נתמך":"❌ לא נתמך — המודל לא ירוץ")+"<br>מריץ מבחן מהירות אמיתי על ה־GPU…";
+if(!f16)throw new Error("ה־GPU לא תומך ב־shader-f16 שהמודל צריך. נסה Chrome/Edge מעודכן.");
+const device=await adapter.requestDevice();
+const N=1048576,ITERS=4096;
+const buf=device.createBuffer({size:N*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
+device.queue.writeBuffer(buf,0,new Float32Array(N).fill(1.0001));
+const shader=device.createShaderModule({code:`
+@group(0) @binding(0) var<storage, read_write> data: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  var x = data[gid.x];
+  for (var i = 0u; i < ${ITERS}u; i++) { x = x * 1.0000001 + 0.0000001; }
+  data[gid.x] = x;
+}`});
+const pipe=await device.createComputePipelineAsync({layout:"auto",compute:{module:shader,entryPoint:"main"}});
+const bind=device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:buf}}]});
+async function dispatch(reps){const enc=device.createCommandEncoder();
+for(let r=0;r<reps;r++){const pass=enc.beginComputePass();pass.setPipeline(pipe);
+pass.setBindGroup(0,bind);pass.dispatchWorkgroups(N/256);pass.end();}
+device.queue.submit([enc.finish()]);await device.queue.onSubmittedWorkDone();}
+await dispatch(1); // warmup / shader compile
+let t0=performance.now();await dispatch(1);let oneMs=Math.max(0.05,performance.now()-t0);
+const reps=Math.min(300,Math.max(3,Math.round(400/oneMs)));
+t0=performance.now();await dispatch(reps);const sec=(performance.now()-t0)/1000;
+benchGFLOPS=(N*ITERS*2*reps/sec)/1e9;
+// readback verify the GPU really computed
+const stage=device.createBuffer({size:16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+const enc=device.createCommandEncoder();enc.copyBufferToBuffer(buf,0,stage,0,16);
+device.queue.submit([enc.finish()]);await stage.mapAsync(GPUMapMode.READ);
+const check=new Float32Array(stage.getMappedRange().slice(0));stage.unmap();
+if(!isFinite(check[0])||check[0]<=1)throw new Error("מבחן ה־GPU לא החזיר תוצאה תקינה.");
+try{device.destroy();}catch(e){}
+$("gpuBox").innerHTML="🖥 GPU שהדפדפן רואה: <b>"+gpuDesc+"</b><br>⚡ מהירות מדודה: <b>"+Math.round(benchGFLOPS)+" GFLOPS</b> (מבחן חישוב אמיתי, "+reps+" חזרות).<br>זמן הבנייה למטה מחושב מהמדידה הזאת, ויתעדכן מדויק אחרי הפריים הראשון.";
+updateEstimate();return benchGFLOPS;}
+$("bench").addEventListener("click",async()=>{try{$("bench").disabled=true;await runBenchmark();}
+catch(e){setStatus(e.message||e,true);}finally{$("bench").disabled=false;}});
+
+async function ensureModelDesktop(){
+const cache=await caches.open(CACHE);
+const groups=[["tokenizer","טוקנייזר"],["clip","מבין הטקסט"],["unet","מנוע היצירה"],["vae","מפענח התמונה"]];
+let downloadedMB=0;const t0=performance.now();
+for(const [name,label] of groups){
+for(const f of FILES[name]){
+if(await cache.match(HF+f))continue;
+setStatus("מוריד "+label+"…");
+const resp=await fetch(HF+f);
+if(!resp.ok)throw new Error("הורדת "+label+" נכשלה ("+resp.status+")");
+const total=+resp.headers.get("content-length")||0;
+const reader=resp.body.getReader(),chunks=[];let got=0;
+while(true){const {done,value}=await reader.read();if(done)break;
+chunks.push(value);got+=value.length;
+const mb=got/1048576,rate=mb/Math.max(0.1,(performance.now()-t0)/1000);
+setStatus("מוריד "+label+": "+mb.toFixed(0)+(total?" / "+(total/1048576).toFixed(0):"")+"MB · "+rate.toFixed(1)+"MB/שנייה"+
+(total?" · נותרו "+fmtTime((total-got)/1048576/Math.max(0.1,rate)):""));
+const bar=$("bar");bar.hidden=false;if(total)bar.value=Math.round(100*got/total);}
+downloadedMB+=got/1048576;
+await cache.put(HF+f,new Response(new Blob(chunks),{headers:{"Content-Type":"application/octet-stream"}}));}}
+if(downloadedMB>0)setStatus("המודל ירד ("+downloadedMB.toFixed(0)+"MB) ונשמר במחשב. מתחיל יצירה…");
+else setStatus("המודל כבר שמור במחשב. מתחיל יצירה…");}
+
+async function desktopGenerate(idea){
+const frames=framesFor(seconds),fps=8;
+const prompt=toEnglishPrompt(idea);
+$("promptUsed").textContent="הפרומפט באנגלית: "+prompt;
+if(!benchGFLOPS)await runBenchmark();       // measure GPU BEFORE generation
+updateEstimate();                            // estimate shown before full generation
+await ensureModelDesktop();
+const ids=await tokenize(prompt);
+setStatus("מבין את הרעיון…");
+const clip=await makeSession("clip");
+const cout=await clip.run({input_ids:new ort.Tensor("int32",ids,[1,77])});
+const emb=new Uint16Array(cout.encoder_hidden_states.data.length);
+for(let i=0;i<emb.length;i++)emb[i]=f32ToF16(cout.encoder_hidden_states.data[i]);
+try{await clip.release();}catch(e){}
+setStatus("טוען את מנוע היצירה על ה־GPU…");
+const unet=await makeSession("unet");
+const vae=await makeSession("vae");
+const seedA=(Math.random()*1e9)|0,seedB=(Math.random()*1e9)|0,N=4*64*64;
+const noiseA=gaussian(seedA,N),noiseB=gaussian(seedB,N);
+const full=document.createElement("canvas");full.width=512;full.height=512;
+const fctx=full.getContext("2d");
+const frameBlobs=[],frameTimes=[];const genT0=performance.now();
+for(let f=0;f<frames;f++){
+const ft0=performance.now();
+const t=frames===1?0:f/(frames-1),ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
+const noise=new Float32Array(N),sample=new Uint16Array(N);
+for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise[i]);}
+const out=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
+timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
+const pred=out.noise_pred.data,latent=new Uint16Array(N);
+for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*f16ToF32(pred[i]));
+const vout=await vae.run({latent:new ort.Tensor("float16",latent,[1,4,64,64])});
+const img=vout.image.data,plane=512*512,px=fctx.createImageData(512,512);
+for(let i=0;i<plane;i++){
+px.data[i*4]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[i])*255)));
+px.data[i*4+1]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[plane+i])*255)));
+px.data[i*4+2]=Math.max(0,Math.min(255,Math.round(f16ToF32(img[2*plane+i])*255)));
+px.data[i*4+3]=255;}
+fctx.putImageData(px,0,0);
+const blob=await new Promise(r=>full.toBlob(r,"image/jpeg",0.88));
+frameBlobs.push(blob);
+const frameSec=(performance.now()-ft0)/1000;frameTimes.push(frameSec);
+const avg=frameTimes.reduce((a,b)=>a+b,0)/frameTimes.length;
+measuredFrameSec=avg;try{localStorage.setItem("vg-frame-sec",String(avg));}catch(e){}
+const remaining=(frames-f-1)*avg+seconds+2,elapsed=(performance.now()-genT0)/1000;
+const bar=$("bar");bar.hidden=false;bar.value=Math.round(100*(f+1)/frames);
+$("stage").innerHTML="";const im=document.createElement("img");im.src=URL.createObjectURL(blob);
+$("stage").appendChild(im);
+setStatus("🎞 פריים "+(f+1)+" מתוך "+frames+" · פריים ראשון נמדד: "+frameTimes[0].toFixed(1)+" שניות · ממוצע "+avg.toFixed(1)+" שניות לפריים<br>עברו "+fmtTime(elapsed)+" · <b>נותרו "+fmtTime(remaining)+"</b> (מחושב מהמדידה האמיתית על ה־GPU שלך)");
+updateEstimate();}
+try{await unet.release();await vae.release();}catch(e){}
+setStatus("מחבר את הפריימים לסרטון…");
+const blob=await assembleVideo(frameBlobs,{frames,seconds,fps});
+await showVideo(blob,videoName);}
+
 $("create").addEventListener("click",async()=>{
 const idea=$("idea").value.trim();
 if(!idea){setStatus("כתוב על מה הסרטון",true);return;}
 $("create").disabled=true;
+if(IS_DESKTOP){try{await desktopGenerate(idea);}
+catch(e){console.error(e);setStatus("לא הצליח: "+(e&&e.message?e.message:e)+" — שלח צילום מסך של ההודעה.",true);}
+finally{$("create").disabled=false;}return;}
 const job={idea,prompt:toEnglishPrompt(idea),seconds,frames:framesFor(seconds),
 seedA:(Math.random()*1e9)|0,seedB:(Math.random()*1e9)|0,stage:0,attempts:0,startedStage:-1,done:false};
 await kvSet("job",job);
@@ -356,10 +516,11 @@ const file=new File([videoBlob],videoName,{type:videoBlob.type});
 if(navigator.canShare&&navigator.canShare({files:[file]})){
 try{await navigator.share({files:[file],title:"הסרטון שלי"});return;}
 catch(e){if(e.name==="AbortError")return;}}
-window.open("https://wa.me/?text="+encodeURIComponent("יצרתי סרטון על האייפון שלי 🎬"),"_blank");
+window.open("https://wa.me/?text="+encodeURIComponent("יצרתי סרטון על ה־GPU שלי 🎬"),"_blank");
 setStatus("הדפדפן לא מאפשר לשלוח את הקובץ ישירות. הורד את הסרטון ושלח אותו בוואטסאפ.");});
 
-resume().catch(e=>setStatus("שגיאה בטעינה: "+(e&&e.message?e.message:e),true));
+if(IS_DESKTOP){runBenchmark().catch(e=>{$("gpuBox").innerHTML="⚠ "+(e.message||e);});}
+else resume().catch(e=>setStatus("שגיאה בטעינה: "+(e&&e.message?e.message:e),true));
 </script>
 </body>
 </html>
