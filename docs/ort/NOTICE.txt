@@ -1,0 +1,4 @@
+ONNX Runtime Web 1.29.0 (ort.all.min.js and ort-wasm-simd-threaded*.mjs/.wasm)
+Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+Mirrored same-origin so the generator has no external CDN dependency at runtime.
+Source: https://www.npmjs.com/package/onnxruntime-web/v/1.29.0

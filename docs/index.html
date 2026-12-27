@@ -244,13 +244,25 @@ if(!hit)throw new Error("קובץ המודל חסר: "+file);
 return await hit.arrayBuffer();}
 let ortLoaded=false;
 async function loadOrt(){
-if(ortLoaded)return;
-await new Promise((res,rej)=>{const s=document.createElement("script");
-s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.all.min.js";
-s.onload=res;s.onerror=()=>rej(new Error("טעינת מנוע ה־GPU נכשלה"));document.head.appendChild(s);});
-ort.env.wasm.wasmPaths="https://unpkg.com/onnxruntime-web@1.29.0/dist/";
+if(ortLoaded&&window.ort)return;
+let lastErr=null;
+for(let attempt=1;attempt<=3;attempt++){
+try{
+if(!window.ort){
+await new Promise((res,rej)=>{
+const s=document.createElement("script");
+s.src="ort/ort.all.min.js"+(attempt>1?"?retry="+attempt+"&t="+Date.now():"");
+s.onload=()=>window.ort?res():rej(new Error("ort is not defined after load"));
+s.onerror=()=>rej(new Error("script load failed"));
+document.head.appendChild(s);});}
+if(!window.ort||!ort.InferenceSession)throw new Error("ort is not defined");
+ort.env.wasm.wasmPaths=new URL("ort/",location.href).href;
 ort.env.wasm.numThreads=Math.min(4,navigator.hardwareConcurrency||1);
-ortLoaded=true;}
+ortLoaded=true;return;
+}catch(e){lastErr=e;
+if(attempt<3){setStatus("טעינת מנוע היצירה נכשלה. מנסה שוב, ניסיון "+(attempt+1)+" מתוך 3…",true);
+await sleep(1000*attempt);}}}
+throw new Error("טעינת מנוע היצירה מהאתר נכשלה אחרי 3 ניסיונות ("+(lastErr&&lastErr.message?lastErr.message:lastErr)+"). בדוק אינטרנט ונסה שוב.");}
 async function makeSession(group,provider){
 provider=provider||"webgpu";
 await loadOrt();
