@@ -26,8 +26,8 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 </head>
 <body>
 <main>
+<div style="background:#12351f;border:1px solid #2e7d4f;border-radius:12px;padding:10px 14px;margin:10px 0;font-weight:800">גרסה v11 · חזרה לגרסה שעבדה + תיקון שחור</div>
 <h1 id="title">🎬 גנרטור סרטים</h1>
-<div id="verBanner" style="background:#12351f;border:1px solid #2e7d4f;border-radius:12px;padding:10px 14px;margin:10px 0;font-weight:800">גרסה v10 · טוען מנוע יצירה…</div>
 <p class="sub" id="subtitle"></p>
 <div id="gpuBox" style="display:none;background:#101826;border:1px solid #2b4a7a;border-radius:16px;padding:14px;line-height:1.7;margin:14px 0"></div>
 <button id="bench" style="display:none;width:100%;padding:14px;font-size:17px;font-weight:800;border-radius:14px;border:1px solid #2b4a7a;background:#16233a;color:#fff">🔎 בדוק את ה־GPU של המחשב</button>
@@ -50,7 +50,6 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 <p class="small" id="promptUsed"></p>
 <details><summary class="small">פרטי בדיקה (debug)</summary><pre class="small" id="debugStats" style="white-space:pre-wrap"></pre></details>
 </main>
-<script src="ort/ort.all.min.js"></script>
 <script>
 "use strict";
 /* Radical memory-safe design:
@@ -107,7 +106,7 @@ $("subtitle").textContent="הסרטון נוצר על ה־GPU של המחשב ש
 $("create").textContent="▶ צור סרטון על המחשב";
 $("gpuBox").style.display="block";$("bench").style.display="block";
 $("gpuBox").innerHTML="🖥 בודק איזה GPU הדפדפן רואה…";
-$("footNote").textContent="מודל קטן (~400MB) יורד פעם ראשונה מהשרת המהיר ונשמר במחשב. NanoDiffuser, OpenRAIL++. אם מופיע Intel במקום NVIDIA, אפשר לבחור ב־Windows: הגדרות ← מערכת ← צג ← גרפיקה ← Chrome/Edge ← ביצועים גבוהים.";
+$("footNote").textContent="מודל קטן (~400MB) יורד פעם ראשונה ונשמר במחשב. אם מופיע Intel במקום NVIDIA, אפשר לבחור ב־Windows: הגדרות ← מערכת ← צג ← גרפיקה ← Chrome/Edge ← ביצועים גבוהים.";
 }else{
 $("title").textContent="🎬 גנרטור סרטים על האייפון";
 $("subtitle").textContent="הסרטון נוצר על ה־GPU של האייפון שלך. כדי ש־Safari לא יקרוס, היצירה מחולקת לשלבים קטנים והדף נטען מחדש לבד בין שלב לשלב. אל תסגור את הדף.";
@@ -165,6 +164,7 @@ const out=new Int32Array(77).fill(49407);out.set(ids.slice(0,77));return out;}
 
 // ---------- fp16 ----------
 const _dv=new DataView(new ArrayBuffer(4));
+function predVal(arr,i){return arr instanceof Uint16Array?f16ToF32(arr[i]):arr[i];}
 function f32ToF16(v){
 if(typeof DataView.prototype.setFloat16==="function"){const d=new DataView(new ArrayBuffer(2));d.setFloat16(0,v);return d.getUint16(0);}
 _dv.setFloat32(0,v);const x=_dv.getUint32(0),sign=(x>>16)&0x8000;
@@ -246,37 +246,23 @@ if(!hit)throw new Error("קובץ המודל חסר: "+file);
 return await hit.arrayBuffer();}
 let ortLoaded=false;
 async function loadOrt(){
-if(ortLoaded&&window.ort)return;
-let lastErr=null;
-for(let attempt=1;attempt<=3;attempt++){
-try{
-if(!window.ort){
-await new Promise((res,rej)=>{
-const s=document.createElement("script");
-s.src="ort/ort.all.min.js"+(attempt>1?"?retry="+attempt+"&t="+Date.now():"");
-s.onload=()=>window.ort?res():rej(new Error("ort is not defined after load"));
-s.onerror=()=>rej(new Error("script load failed"));
-document.head.appendChild(s);});}
-if(!window.ort||!ort.InferenceSession)throw new Error("ort is not defined");
-ort.env.wasm.wasmPaths=new URL("ort/",location.href).href;
-ort.env.wasm.numThreads=Math.min(4,navigator.hardwareConcurrency||1);
-ortLoaded=true;return;
-}catch(e){lastErr=e;
-if(attempt<3){setStatus("טעינת מנוע היצירה נכשלה. מנסה שוב, ניסיון "+(attempt+1)+" מתוך 3…",true);
-await sleep(1000*attempt);}}}
-throw new Error("טעינת מנוע היצירה מהאתר נכשלה אחרי 3 ניסיונות ("+(lastErr&&lastErr.message?lastErr.message:lastErr)+"). בדוק אינטרנט ונסה שוב.");}
-async function makeSession(group,provider){
-provider=provider||"webgpu";
+if(ortLoaded)return;
+await new Promise((res,rej)=>{const s=document.createElement("script");
+s.src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.webgpu.min.js";
+s.onload=res;s.onerror=()=>rej(new Error("טעינת מנוע ה־GPU נכשלה"));document.head.appendChild(s);});
+ort.env.wasm.wasmPaths="https://unpkg.com/onnxruntime-web@1.29.0/dist/";
+ort.env.wasm.numThreads=1;
+ortLoaded=true;}
+async function makeSession(group){
 await loadOrt();
-if(provider==="webgpu"){
 if(!navigator.gpu)throw new Error(IS_DESKTOP?"הדפדפן לא תומך ב־WebGPU. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
 const adapter=await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
 if(!adapter)throw new Error(IS_DESKTOP?"ה־GPU לא נגיש. פתח את הלינק ב־Chrome או Edge מעודכן.":"ה־GPU לא נגיש. פתח את הלינק ב־Safari מעודכן.");
-if(!adapter.features.has("shader-f16"))throw new Error("המכשיר לא תומך ב־shader-f16 שהמודל צריך.");}
+if(!adapter.features.has("shader-f16"))throw new Error("המכשיר לא תומך ב־shader-f16 שהמודל צריך.");
 const graph=await cachedBuffer(FILES[group][0]);
 const data=await cachedBuffer(FILES[group][1]);
 return await ort.InferenceSession.create(graph,{
-executionProviders:[provider],
+executionProviders:["webgpu"],
 graphOptimizationLevel:"all",
 enableCpuMemArena:false,
 enableMemPattern:false,
@@ -286,39 +272,11 @@ intraOpNumThreads:1,
 externalData:[{path:FILES[group][1],data:new Uint8Array(data)}]});}
 
 
-
-// ---------- universal CPU fallback: ANY WebGPU error or NaN -> WASM ----------
-const liveSessions={};
-async function releaseSession(group){const e=liveSessions[group];
-if(e){try{await e.session.release();}catch(err){}delete liveSessions[group];}}
-async function runStageModel(group,labelHe,inputs,validate){
-let entry=liveSessions[group];
-if(!entry){entry={provider:"webgpu",session:null};liveSessions[group]=entry;}
-if(entry.provider==="webgpu"){
-try{
-if(!entry.session)entry.session=await makeSession(group,"webgpu");
-const out=await entry.session.run(inputs);
-if(validate&&!validate(out))throw new Error("NaN");
-return{out,provider:"webgpu"};
-}catch(e){
-debugLines.push("fallback: "+group+" webgpu failed ("+String(e&&e.message?e.message:e).slice(0,120)+") -> wasm CPU");
-const el=$("debugStats");if(el)el.textContent=debugLines.join("\n");
-setStatus("⚠ "+labelHe+" על ה־GPU נכשל. עובר אוטומטית למצב CPU — איטי יותר, אבל עובד. מודד זמן מחדש…",true);
-await releaseSession(group);
-entry={provider:"wasm",session:null};liveSessions[group]=entry;}}
-if(!entry.session)entry.session=await makeSession(group,"wasm");
-const out=await entry.session.run(inputs);
-if(validate&&!validate(out))throw new Error(labelHe+" החזיר NaN גם במצב CPU");
-return{out,provider:"wasm"};}
-
 // ---------- frame stats / black detection ----------
 const debugLines=[];
-function hasNaN(arr,isF16){const raw=isF16&&arr instanceof Uint16Array;for(let i=0;i<arr.length;i++){const v=raw?f16ToF32(arr[i]):arr[i];if(!isFinite(v))return true;}return false;}
-function predVal(arr,i){return arr instanceof Uint16Array?f16ToF32(arr[i]):arr[i];}
 function logStats(label,arr,isF16){
 let mn=Infinity,mx=-Infinity,sum=0,n=arr.length,step=Math.max(1,(n/65536)|0),cnt=0;
-const raw=isF16&&arr instanceof Uint16Array;
-for(let i=0;i<n;i+=step){const v=raw?f16ToF32(arr[i]):arr[i];
+for(let i=0;i<n;i+=step){const v=isF16?predVal(arr,i):arr[i];
 if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;cnt++;}
 const mean=sum/cnt;
 debugLines.push(label+": min="+mn.toFixed(4)+" max="+mx.toFixed(4)+" mean="+mean.toFixed(4));
@@ -352,19 +310,19 @@ stages.push({id:"assemble",label:"חיבור הפריימים לסרטון"});
 return stages;}
 
 async function runStage(job,stage){
-if(["clip","frame","decode"].includes(stage.id))await loadOrt();
 if(stage.id==="dl-tokenizer")await downloadGroup("tokenizer","טוקנייזר");
 else if(stage.id==="dl-clip")await downloadGroup("clip","מבין הטקסט");
 else if(stage.id==="dl-unet")await downloadGroup("unet","מנוע היצירה");
 else if(stage.id==="dl-vae")await downloadGroup("vae","מפענח התמונה");
 else if(stage.id==="clip"){
 const ids=await tokenize(job.prompt);
-const {out}=await runStageModel("clip","מבין הטקסט",{input_ids:new ort.Tensor("int32",ids,[1,77])},o=>!hasNaN(o.encoder_hidden_states.data,false));
+const clip=await makeSession("clip");
+const out=await clip.run({input_ids:new ort.Tensor("int32",ids,[1,77])});
 const f32=out.encoder_hidden_states.data;
 const emb=new Uint16Array(f32.length);
 for(let i=0;i<f32.length;i++)emb[i]=f32ToF16(f32[i]);
 await kvSet("emb",emb);
-await releaseSession("clip");}
+try{await clip.release();}catch(e){}}
 else if(stage.id==="frame"){
 const f=stage.frame,N=4*64*64;
 const emb=await kvGet("emb");
@@ -373,30 +331,31 @@ const t=job.frames===1?0:f/(job.frames-1);
 const ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
 const noise=new Float32Array(N),sample=new Uint16Array(N);
 for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise[i]);}
-const {out}=await runStageModel("unet","מנוע היצירה",{
+const unet=await makeSession("unet");
+const out=await unet.run({
 sample:new ort.Tensor("float16",sample,[1,4,64,64]),
 timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
-encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])},o=>!hasNaN(o.noise_pred.data,true));
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
 const pred=out.noise_pred.data,latent=new Uint16Array(N);
 for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*predVal(pred,i));
 await kvSet("latent-"+f,latent);
-await releaseSession("unet");}
+try{await unet.release();}catch(e){}}
 else if(stage.id==="decode"){
-let vaeProvider="webgpu";
+const vae=await makeSession("vae");
 const full=document.createElement("canvas");full.width=512;full.height=512;
 const fctx=full.getContext("2d");
 const canvas=document.createElement("canvas");canvas.width=OUT;canvas.height=OUT;
 const ctx=canvas.getContext("2d");
 for(let f=stage.frame;f<Math.min(stage.frame+2,job.frames);f++){
 const latent=await kvGet("latent-"+f);
-const {out,provider}=await runStageModel("vae","מפענח התמונה",{latent:new ort.Tensor("float16",latent,[1,4,64,64])},o=>!hasNaN(o.image.data,true));vaeProvider=provider;
+const out=await vae.run({latent:new ort.Tensor("float16",latent,[1,4,64,64])});
 logStats("vae image f"+f,out.image.data,true);
 const st=decodeToCanvas(out.image.data,full,fctx);
 if(st.black)throw new Error("הפריים יצא שחור (max="+st.max+", mean="+st.mean.toFixed(2)+"). פתח 'פרטי בדיקה' ושלח צילום מסך.");
 ctx.drawImage(full,0,0,OUT,OUT);
 const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));
 await kvSet("frame-"+f,blob);await kvDel("latent-"+f);}
-await releaseSession("vae");}
+try{await vae.release();}catch(e){}}
 else if(stage.id==="assemble"){
 const blobs=[];
 for(let f=0;f<job.frames;f++)blobs.push(await kvGet("frame-"+f));
@@ -531,15 +490,15 @@ $("promptUsed").textContent="הפרומפט באנגלית: "+prompt;
 if(!benchGFLOPS)await runBenchmark();       // measure GPU BEFORE generation
 updateEstimate();                            // estimate shown before full generation
 await ensureModelDesktop();
-setStatus("טוען מנוע יצירה…");await loadOrt();
 const ids=await tokenize(prompt);
 setStatus("מבין את הרעיון…");
-const {out:cout}=await runStageModel("clip","מבין הטקסט",{input_ids:new ort.Tensor("int32",ids,[1,77])},o=>!hasNaN(o.encoder_hidden_states.data,false));
+const clip=await makeSession("clip");
+const cout=await clip.run({input_ids:new ort.Tensor("int32",ids,[1,77])});
 const emb=new Uint16Array(cout.encoder_hidden_states.data.length);
 for(let i=0;i<emb.length;i++)emb[i]=f32ToF16(cout.encoder_hidden_states.data[i]);
-await releaseSession("clip");
-setStatus("טוען את מנוע היצירה…");
-let unetProvider="webgpu";
+try{await clip.release();}catch(e){}
+setStatus("טוען את מנוע היצירה על ה־GPU…");
+const unet=await makeSession("unet");
 const seedA=(Math.random()*1e9)|0,seedB=(Math.random()*1e9)|0,N=4*64*64;
 const noiseA=gaussian(seedA,N),noiseB=gaussian(seedB,N);
 const full=document.createElement("canvas");full.width=512;full.height=512;
@@ -550,15 +509,13 @@ const ft0=performance.now();
 const t=frames===1?0:f/(frames-1),ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
 const noise=new Float32Array(N),sample=new Uint16Array(N);
 for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise[i]);}
-const {out,provider}=await runStageModel("unet","מנוע היצירה",{sample:new ort.Tensor("float16",sample,[1,4,64,64]),
+const out=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
 timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
-encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])},o=>!hasNaN(o.noise_pred.data,true));
-unetProvider=provider;
-let pred=out.noise_pred.data;
-const latent=new Uint16Array(N);
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
+const pred=out.noise_pred.data,latent=new Uint16Array(N);
 for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*predVal(pred,i));
 if(f===0){logStats("clip emb",cout.encoder_hidden_states.data,false);
-logStats("unet pred f0 ("+unetProvider+")",pred,true);logStats("latent f0",latent,true);}
+logStats("unet pred f0",pred,true);logStats("latent f0",latent,true);}
 latents.push(latent);
 const blob=null;
 const frameSec=(performance.now()-ft0)/1000;frameTimes.push(frameSec);
@@ -569,21 +526,20 @@ const bar=$("bar");bar.hidden=false;bar.value=Math.round(100*(f+1)/frames);
 $("stage").innerHTML="<div>יוצר פריימים על ה־GPU… "+(f+1)+"/"+frames+"</div>";
 setStatus("🎞 פריים "+(f+1)+" מתוך "+frames+" · פריים ראשון נמדד: "+frameTimes[0].toFixed(1)+" שניות · ממוצע "+avg.toFixed(1)+" שניות לפריים<br>עברו "+fmtTime(elapsed)+" · <b>נותרו "+fmtTime(remaining)+"</b> (מחושב מהמדידה האמיתית על ה־GPU שלך)");
 updateEstimate();}
-await releaseSession("unet");
+try{await unet.release();}catch(e){}
 setStatus("מפענח את הפריימים לתמונות…");
-let vaeProvider="webgpu";
+const vae=await makeSession("vae");
 let blackCount=0;
 for(let f=0;f<frames;f++){
-const {out:vout,provider:vp}=await runStageModel("vae","מפענח התמונה",{latent:new ort.Tensor("float16",latents[f],[1,4,64,64])},o=>!hasNaN(o.image.data,true));
-vaeProvider=vp;
-if(f===0)logStats("vae image f0 ("+vaeProvider+")",vout.image.data,true);
+const vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});
+if(f===0)logStats("vae image f0",vout.image.data,true);
 const st=decodeToCanvas(vout.image.data,full,fctx);
 if(st.black)blackCount++;
 frameBlobs.push(await new Promise(r=>full.toBlob(r,"image/jpeg",0.88)));
 $("stage").innerHTML="";const im=document.createElement("img");
 im.src=URL.createObjectURL(frameBlobs[f]);$("stage").appendChild(im);
 setStatus("🖼 פענוח פריים "+(f+1)+" מתוך "+frames);}
-await releaseSession("vae");
+try{await vae.release();}catch(e){}
 if(blackCount===frames)throw new Error("כל הפריימים יצאו שחורים. פתח למטה 'פרטי בדיקה (debug)' ושלח צילום מסך של המספרים.");
 if(blackCount>0)setStatus("⚠ "+blackCount+" פריימים יצאו שחורים מתוך "+frames+".",true);
 setStatus("מחבר את הפריימים לסרטון…");
@@ -619,7 +575,6 @@ setStatus("הדפדפן לא מאפשר לשלוח את הקובץ ישירות.
 
 if(IS_DESKTOP){runBenchmark().catch(e=>{$("gpuBox").innerHTML="⚠ "+(e.message||e);});}
 else resume().catch(e=>setStatus("שגיאה בטעינה: "+(e&&e.message?e.message:e),true));
-(function(){var b=document.getElementById("verBanner");if(window.ort&&ort.InferenceSession){b.textContent="גרסה v10 · מנוע היצירה נטען ✓";}else{b.style.background="#4a1414";b.style.borderColor="#a33";b.textContent="גרסה v10 · מנוע היצירה לא נטען. רענן את הדף.";}})();
 </script>
 </body>
 </html>
