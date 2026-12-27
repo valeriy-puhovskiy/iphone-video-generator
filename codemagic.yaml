@@ -6,8 +6,8 @@ workflows:
     environment:
       xcode: latest
     scripts:
-      - name: Install XcodeGen
-        script: brew install xcodegen
+      - name: Install build tools
+        script: brew install xcodegen ninja cmake
       - name: Fetch pinned Mirage engine + XCFramework
         script: bash Scripts/fetch-mirage.sh
       - name: Generate Xcode project
