@@ -1,0 +1,45 @@
+workflows:
+  unsigned-ipa:
+    name: Build unsigned IPA (free sideload path)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Fetch pinned Mirage engine + XCFramework
+        script: bash Scripts/fetch-mirage.sh
+      - name: Generate Xcode project
+        script: xcodegen generate
+      - name: Compile check (simulator, no signing)
+        script: |
+          xcodebuild \
+            -project IPhoneVideoGenerator.xcodeproj \
+            -scheme IPhoneVideoGenerator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Build unsigned device app
+        script: |
+          xcodebuild \
+            -project IPhoneVideoGenerator.xcodeproj \
+            -scheme IPhoneVideoGenerator \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry IPhoneVideoGenerator-unsigned.ipa Payload
+          ls -lh IPhoneVideoGenerator-unsigned.ipa
+    artifacts:
+      - IPhoneVideoGenerator-unsigned.ipa
