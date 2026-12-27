@@ -1,0 +1,9 @@
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+Packages/
+DerivedData/
+*.gguf
+*.safetensors
+.DS_Store
