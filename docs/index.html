@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>גנרטור סרטים על האייפון</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#0b0b12;color:#f5f5f7;padding:20px 16px 40px}
+  main{max-width:560px;margin:0 auto}
+  h1{font-size:28px;margin:8px 0 4px}
+  .sub{color:#b9b9c7;margin:0 0 20px;line-height:1.5}
+  label{font-size:18px;font-weight:700;display:block;margin:18px 0 8px}
+  textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px solid #33334a;background:#171724;color:#fff;padding:14px}
+  .durations{display:flex;gap:10px}
+  .durations button{flex:1;padding:14px 0;font-size:18px;border-radius:14px;border:1px solid #33334a;background:#171724;color:#fff}
+  .durations button.sel{background:#ff6a00;border-color:#ff6a00;font-weight:800}
+  #estimate{background:#2a1c10;border:1px solid #6b4218;border-radius:16px;padding:14px;line-height:1.6;margin:18px 0}
+  #create{width:100%;padding:22px;font-size:24px;font-weight:900;border:0;border-radius:20px;background:#ff6a00;color:#fff}
+  #create:disabled{opacity:.45}
+  #stage{margin:20px 0;background:#11111c;border:1px solid #2b2b40;border-radius:20px;min-height:300px;display:flex;align-items:center;justify-content:center;overflow:hidden;text-align:center;color:#b9b9c7;padding:12px}
+  #stage canvas,#stage video{width:100%;max-width:512px;border-radius:12px;display:block}
+  #status{line-height:1.6;min-height:52px}
+  progress{width:100%;height:14px}
+  .row{display:flex;gap:10px;margin-top:14px}
+  .row button,.row a{flex:1;text-align:center;padding:16px;font-size:18px;font-weight:800;border-radius:16px;border:0;background:#23233a;color:#fff;text-decoration:none}
+  .row button:disabled{opacity:.4}
+  #wa{background:#1faa55}
+  .err{color:#ff7b7b}
+  .small{font-size:13px;color:#8e8ea3;line-height:1.6}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎬 גנרטור סרטים על האייפון</h1>
+  <p class="sub">הסרטון נוצר על ה־GPU של האייפון שלך, כאן בדפדפן. בלי התקנה ובלי שרת.</p>
+
+  <label for="idea">על מה הסרטון?</label>
+  <textarea id="idea" placeholder="לדוגמה: שועל כתום רץ על גגות בשקיעה">שועל כתום רץ על גגות בשקיעה</textarea>
+
+  <label>כמה זמן הסרטון?</label>
+  <div class="durations" id="durations">
+    <button data-sec="2" class="sel">2 שניות</button>
+    <button data-sec="4">4 שניות</button>
+    <button data-sec="6">6 שניות</button>
+    <button data-sec="10">10 שניות</button>
+  </div>
+
+  <div id="estimate"></div>
+
+  <div id="stage"><div>כאן יופיע הסרטון שלך</div></div>
+  <div id="status"></div>
+  <progress id="bar" value="0" max="100" hidden></progress>
+
+  <button id="create">▶ צור סרטון על האייפון</button>
+
+  <div class="row">
+    <a id="download" hidden download="my-video.mp4">⬇ הורד סרטון</a>
+    <button id="wa" disabled>שלח לווטסאפ</button>
+  </div>
+
+  <p class="small">מודל קטן (~400MB) יורד פעם ראשונה מהאינטרנט ונשמר במכשיר. עדיף Wi-Fi ומטען. האיכות היא של מודל קטן שרץ על הטלפון, לא של מודל ענק בשרת.</p>
+  <p class="small" id="promptUsed"></p>
+</main>
+
+<script src="https://unpkg.com/onnxruntime-web@1.29.0/dist/ort.webgpu.min.js"></script>
+<script>
+"use strict";
+const HF = "https://huggingface.co/utkucoban/NanoDiffuser/resolve/main/";
+const FPS = 8;
+let seconds = 2, videoBlob = null, videoName = "my-video.mp4";
+const $ = id => document.getElementById(id);
+
+function fmtTime(s){
+  if (s < 90) return "בערך " + Math.round(s) + " שניות";
+  return "בערך " + Math.round(s/60) + " דקות";
+}
+function updateEstimate(){
+  const frames = seconds * FPS;
+  const lo = frames * 1.5, hi = frames * 4;
+  $("estimate").innerHTML = "⏱ בפעם הראשונה המודל יורד (~400MB, כמה דקות ב־Wi-Fi).<br>" +
+    "היצירה עצמה: " + frames + " פריימים, " + fmtTime(lo) + " עד " + fmtTime(hi) +
+    " על ה־GPU של האייפון.";
+}
+$("durations").addEventListener("click", e => {
+  const b = e.target.closest("button"); if(!b) return;
+  document.querySelectorAll("#durations button").forEach(x=>x.classList.remove("sel"));
+  b.classList.add("sel"); seconds = +b.dataset.sec; updateEstimate();
+});
+updateEstimate();
+
+function setStatus(t, err){
+  $("status").innerHTML = err ? '<span class="err">⚠ ' + t + "</span>" : t;
+}
+function setBar(p){ const b=$("bar"); b.hidden=false; b.value=Math.max(0,Math.min(100,p)); }
+
+// ---------- Hebrew -> English (small built-in dictionary, no API) ----------
+const DICT = {"שועל":"fox","כתום":"orange","רץ":"running","על":"on","גגות":"rooftops","בשקיעה":"at sunset","שקיעה":"sunset",
+"ילד":"boy","ילדה":"girl","איש":"man","אישה":"woman","לוחם":"warrior","חרב":"sword","אש":"fire","מים":"water","רוח":"wind",
+"ברק":"lightning","עיר":"city","יער":"forest","ים":"sea","הר":"mountain","שלג":"snow","גשם":"rain","לילה":"night",
+"שמש":"sun","ירח":"moon","כוכבים":"stars","דרקון":"dragon","סוס":"horse","כלב":"dog","חתול":"cat","ציפור":"bird",
+"פרחים":"flowers","גן":"garden","בית":"house","רחוב":"street","גשר":"bridge","טירה":"castle","קרב":"battle",
+"חברים":"friends","אהבה":"love","לב":"heart","שמיים":"sky","עננים":"clouds","זהב":"golden","אדום":"red","כחול":"blue",
+"ירוק":"green","שחור":"black","לבן":"white","יפה":"beautiful","גדול":"big","קטן":"small","מהיר":"fast","עף":"flying",
+"שוחה":"swimming","רוקד":"dancing","שר":"singing","מחייך":"smiling","בוכה":"crying","נלחם":"fighting","קופץ":"jumping",
+"אנימה":"anime","סרט":"movie","קסם":"magic","כוח":"power","גיבור":"hero","מלך":"king","מלכה":"queen","נסיכה":"princess",
+"אביר":"knight","שודד":"pirate","חלל":"space","רובוט":"robot","מכונית":"car","מטוס":"airplane","ספינה":"ship"};
+function toEnglishPrompt(text){
+  if (!/[\u0590-\u05FF]/.test(text)) return text;
+  const words = text.replace(/[^\u0590-\u05FF\s]/g," ").split(/\s+/).filter(Boolean);
+  const out = [];
+  for (const w of words){
+    const clean = w.replace(/^[והבכלמש]/,"");
+    if (DICT[w]) out.push(DICT[w]);
+    else if (DICT[clean]) out.push(DICT[clean]);
+  }
+  const base = out.length ? out.join(" ") : "a beautiful scene";
+  return base + ", cinematic anime style, vibrant colors, detailed";
+}
+
+// ---------- CLIP BPE tokenizer ----------
+let tok = null;
+async function loadTokenizer(progress){
+  if (tok) return tok;
+  const buf = await fetchCached(HF + "tokenizer/tokenizer.json", progress);
+  const j = JSON.parse(new TextDecoder().decode(buf));
+  const vocab = j.model.vocab, merges = j.model.merges;
+  const ranks = new Map();
+  merges.forEach((m,i)=>{ const p = Array.isArray(m)? m : m.split(" "); ranks.set(p[0]+"\u0001"+p[1], i); });
+  // byte encoder (GPT-2 style, as used by CLIP)
+  const bs = [];
+  for (let i=33;i<=126;i++) bs.push(i);
+  for (let i=161;i<=172;i++) bs.push(i);
+  for (let i=174;i<=255;i++) bs.push(i);
+  const cs = bs.slice(); let n = 0;
+  for (let b=0;b<256;b++) if (!bs.includes(b)){ bs.push(b); cs.push(256+n); n++; }
+  const byteEnc = {}; bs.forEach((b,i)=> byteEnc[b] = String.fromCharCode(cs[i]));
+  tok = {vocab, ranks, byteEnc, cache:new Map()};
+  return tok;
+}
+function bpe(word){
+  const {ranks, cache} = tok;
+  if (cache.has(word)) return cache.get(word);
+  let parts = word.replace(/<\/w>$/,"").split("");
+  parts[parts.length-1] += "</w>";
+  if (parts.length === 1){ cache.set(word, parts); return parts; }
+  while (parts.length > 1){
+    let best = null, bestRank = Infinity;
+    for (let i=0;i<parts.length-1;i++){
+      const r = ranks.get(parts[i]+"\u0001"+parts[i+1]);
+      if (r !== undefined && r < bestRank){ bestRank = r; best = i; }
+    }
+    if (best === null) break;
+    parts.splice(best, 2, parts[best] + parts[best+1]);
+  }
+  cache.set(word, parts); return parts;
+}
+function tokenize(prompt){
+  const text = prompt.toLowerCase().replace(/\s+/g," ").trim();
+  const pat = /<\|startoftext\|>|<\|endoftext\|>|'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+/gu;
+  const ids = [49406];
+  const enc = new TextEncoder();
+  for (const m of text.matchAll(pat)){
+    const bytes = enc.encode(m[0]);
+    let mapped = "";
+    for (const b of bytes) mapped += tok.byteEnc[b];
+    mapped += "</w>";
+    for (const piece of bpe(mapped)){
+      const id = tok.vocab[piece];
+      if (id !== undefined) ids.push(id);
+    }
+  }
+  ids.push(49407);
+  const out = new Int32Array(77).fill(49407);
+  out.set(ids.slice(0,77));
+  return out;
+}
+
+// ---------- model download with Cache API ----------
+async function fetchCached(url, progress){
+  let cache = null;
+  try { cache = await caches.open("nanodiffuser-v1"); } catch(e){}
+  if (cache){
+    const hit = await cache.match(url);
+    if (hit) return await hit.arrayBuffer();
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("הורדת המודל נכשלה (" + res.status + ")");
+  const total = +res.headers.get("content-length") || 0;
+  const reader = res.body.getReader();
+  const chunks = []; let got = 0;
+  while (true){
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    if (progress) progress(got, total);
+  }
+  const buf = new Uint8Array(got); let off = 0;
+  for (const c of chunks){ buf.set(c, off); off += c.length; }
+  if (cache){
+    try { await cache.put(url, new Response(buf.slice(), {headers:{"Content-Type":"application/octet-stream"}})); } catch(e){}
+  }
+  return buf.buffer;
+}
+
+// ---------- fp16 helpers ----------
+const dv = new DataView(new ArrayBuffer(4));
+function f32ToF16(val){
+  if (typeof DataView.prototype.setFloat16 === "function"){
+    const d = new DataView(new ArrayBuffer(2)); d.setFloat16(0, val); return d.getUint16(0);
+  }
+  dv.setFloat32(0, val);
+  const x = dv.getUint32(0);
+  const sign = (x >> 16) & 0x8000;
+  let exp = ((x >> 23) & 0xff) - 112;
+  let frac = x & 0x7fffff;
+  if (exp >= 31) return sign | 0x7c00;
+  if (exp <= 0){
+    if (exp < -10) return sign;
+    frac |= 0x800000;
+    const shift = 14 - exp;
+    let half = frac >> shift;
+    if ((frac >> (shift-1)) & 1) half++;
+    return sign | half;
+  }
+  let half = sign | (exp << 10) | (frac >> 13);
+  if (frac & 0x1000) half++;
+  return half;
+}
+function f16ToF32(h){
+  if (typeof DataView.prototype.getFloat16 === "function"){
+    const d = new DataView(new ArrayBuffer(2)); d.setUint16(0, h); return d.getFloat16(0);
+  }
+  const sign = (h & 0x8000) ? -1 : 1;
+  const exp = (h >> 10) & 0x1f, frac = h & 0x3ff;
+  if (exp === 0) return sign * Math.pow(2,-14) * (frac/1024);
+  if (exp === 31) return frac ? NaN : sign * Infinity;
+  return sign * Math.pow(2, exp-15) * (1 + frac/1024);
+}
+
+// ---------- seeded gaussian noise ----------
+function mulberry32(seed){
+  let a = seed >>> 0;
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function gaussianNoise(seed, n){
+  const rnd = mulberry32(seed);
+  const out = new Float32Array(n);
+  for (let i=0;i<n;i+=2){
+    let u = 0, v = 0;
+    while (!u) u = rnd();
+    while (!v) v = rnd();
+    const r = Math.sqrt(-2*Math.log(u)), t = 2*Math.PI*v;
+    out[i] = r*Math.cos(t);
+    if (i+1 < n) out[i+1] = r*Math.sin(t);
+  }
+  return out;
+}
+
+async function makeSession(graphFile, dataFile, label, basePct, spanPct){
+  setStatus("מוריד " + label + "…");
+  const graph = await fetchCached(HF + graphFile, (got,total)=>{
+    if (total) setBar(basePct + spanPct*0.2*(got/total));
+  });
+  const data = await fetchCached(HF + dataFile, (got,total)=>{
+    setStatus("מוריד " + label + "… " + Math.round(got/1048576) + "MB" + (total ? " מתוך " + Math.round(total/1048576) + "MB" : ""));
+    if (total) setBar(basePct + spanPct*(0.2 + 0.8*(got/total)));
+  });
+  setStatus("טוען " + label + " על ה־GPU…");
+  const session = await ort.InferenceSession.create(graph, {
+    executionProviders: ["webgpu"],
+    graphOptimizationLevel: "all",
+    externalData: [{path: dataFile, data: new Uint8Array(data)}]
+  });
+  return session;
+}
+
+async function generate(){
+  const idea = $("idea").value.trim();
+  if (!idea){ setStatus("כתוב על מה הסרטון", true); return; }
+  if (!navigator.gpu){
+    setStatus("ה־GPU לא נגיש מהדפדפן הזה. פתח את הלינק ב־Safari עם iOS מעודכן ונסה שוב.", true);
+    return;
+  }
+  const adapter = await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
+  if (!adapter){
+    setStatus("ה־GPU לא נגיש מהדפדפן הזה. פתח את הלינק ב־Safari עם iOS מעודכן ונסה שוב.", true);
+    return;
+  }
+  if (!adapter.features.has("shader-f16")){
+    setStatus("המכשיר לא תומך ב־shader-f16, שהמודל צריך. נסה ב־Safari מעודכן.", true);
+    return;
+  }
+  ort.env.wasm.wasmPaths = "https://unpkg.com/onnxruntime-web@1.29.0/dist/";
+  ort.env.wasm.numThreads = 1;
+
+  const prompt = toEnglishPrompt(idea);
+  $("promptUsed").textContent = "הפרומפט באנגלית: " + prompt;
+  const frames = seconds * FPS;
+  const t0 = Date.now();
+
+  // 1) text encoder
+  await loadTokenizer();
+  const ids = tokenize(prompt);
+  let clip = await makeSession("text_encoder_q4.onnx", "text_encoder_q4.onnx.data", "מבין הטקסט", 0, 15);
+  setStatus("מבין את הרעיון שלך…");
+  const clipOut = await clip.run({input_ids: new ort.Tensor("int32", ids, [1,77])});
+  const embF32 = clipOut.encoder_hidden_states.data;
+  const emb = new Uint16Array(embF32.length);
+  for (let i=0;i<embF32.length;i++) emb[i] = f32ToF16(embF32[i]);
+  await clip.release(); clip = null;
+  setBar(18);
+
+  // 2) U-Net per frame, latent interpolation between two seeds
+  const N = 4*64*64;
+  const seedA = (Math.random()*1e9)|0, seedB = (Math.random()*1e9)|0;
+  const noiseA = gaussianNoise(seedA, N), noiseB = gaussianNoise(seedB, N);
+  let unet = await makeSession("unet_mixed_q4q8.onnx", "unet_mixed_q4q8.onnx.data", "מנוע היצירה", 18, 35);
+  const latents = [];
+  const embTensor = new ort.Tensor("float16", emb, [1,77,768]);
+  const tsTensor = new ort.Tensor("float32", new Float32Array([999]), [1]);
+  for (let f=0; f<frames; f++){
+    const ft0 = Date.now();
+    const t = frames === 1 ? 0 : f/(frames-1);
+    const ang = t * Math.PI/2, ca = Math.cos(ang), cb = Math.sin(ang);
+    const sample = new Uint16Array(N);
+    const noise = new Float32Array(N);
+    for (let i=0;i<N;i++){
+      noise[i] = ca*noiseA[i] + cb*noiseB[i];
+      sample[i] = f32ToF16(noise[i]);
+    }
+    const out = await unet.run({
+      sample: new ort.Tensor("float16", sample, [1,4,64,64]),
+      timestep: tsTensor,
+      encoder_hidden_states: embTensor
+    });
+    const pred = out.noise_pred.data; // Uint16Array fp16
+    const latent = new Uint16Array(N);
+    for (let i=0;i<N;i++){
+      const denoised = 14.642590522766113*noise[i] - 14.579278945922852*f16ToF32(pred[i]);
+      latent[i] = f32ToF16(denoised);
+    }
+    latents.push(latent);
+    const perFrame = (Date.now()-t0)/1000/(f+1);
+    const left = Math.max(0, (frames-f-1)*perFrame);
+    setStatus("יוצר פריים " + (f+1) + " מתוך " + frames + " על ה־GPU… נשארו " + fmtTime(left) + ".");
+    setBar(53 + 30*((f+1)/frames));
+    await new Promise(r=>setTimeout(r,0));
+  }
+  await unet.release(); unet = null;
+
+  // 3) decode latents to images
+  let vae = await makeSession("vae_decoder_fp16.onnx", "vae_decoder_fp16.onnx.data", "מפענח התמונה", 83, 7);
+  const frameBlobs = [];
+  const canvas = document.createElement("canvas"); canvas.width = 512; canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+  for (let f=0; f<frames; f++){
+    const out = await vae.run({latent: new ort.Tensor("float16", latents[f], [1,4,64,64])});
+    const img = out.image.data; // fp16 [1,3,512,512] in [0,1]
+    const px = ctx.createImageData(512,512);
+    const plane = 512*512;
+    for (let i=0;i<plane;i++){
+      px.data[i*4]   = Math.max(0,Math.min(255, Math.round(f16ToF32(img[i])*255)));
+      px.data[i*4+1] = Math.max(0,Math.min(255, Math.round(f16ToF32(img[plane+i])*255)));
+      px.data[i*4+2] = Math.max(0,Math.min(255, Math.round(f16ToF32(img[2*plane+i])*255)));
+      px.data[i*4+3] = 255;
+    }
+    ctx.putImageData(px,0,0);
+    frameBlobs.push(await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.88)));
+    setStatus("מפענח פריים " + (f+1) + " מתוך " + frames + "…");
+    setBar(90 + 6*((f+1)/frames));
+  }
+  await vae.release(); vae = null;
+
+  // 4) assemble video
+  setStatus("מחבר את הפריימים לסרטון…");
+  videoBlob = await assembleVideo(frameBlobs);
+  const url = URL.createObjectURL(videoBlob);
+  $("stage").innerHTML = "";
+  const video = document.createElement("video");
+  video.src = url; video.controls = true; video.loop = true; video.playsInline = true; video.autoplay = true;
+  $("stage").appendChild(video);
+  const dl = $("download");
+  dl.href = url; dl.download = videoName; dl.hidden = false;
+  $("wa").disabled = false;
+  setBar(100);
+  setStatus("✅ הסרטון מוכן! נוצר על האייפון שלך ב־" + fmtTime((Date.now()-t0)/1000) + ".");
+}
+
+async function assembleVideo(frameBlobs){
+  const canvas = document.createElement("canvas"); canvas.width = 512; canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+  const bitmaps = [];
+  for (const b of frameBlobs) bitmaps.push(await createImageBitmap(b));
+  const stream = canvas.captureStream(FPS);
+  const candidates = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+  let mime = "";
+  for (const c of candidates) if (window.MediaRecorder && MediaRecorder.isTypeSupported(c)){ mime = c; break; }
+  if (!mime) throw new Error("הדפדפן לא תומך בהקלטת וידאו. נסה ב־Safari מעודכן.");
+  videoName = mime.startsWith("video/mp4") ? "my-video.mp4" : "my-video.webm";
+  const rec = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 4000000});
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise(r => rec.onstop = r);
+  rec.start(200);
+  const frameMs = 1000/FPS;
+  for (const bmp of bitmaps){
+    ctx.drawImage(bmp,0,0,512,512);
+    await new Promise(r=>setTimeout(r,frameMs));
+  }
+  // hold last frame briefly so the tail is not cut
+  await new Promise(r=>setTimeout(r,frameMs));
+  rec.stop();
+  await done;
+  return new Blob(chunks, {type: mime.split(";")[0]});
+}
+
+$("create").addEventListener("click", async () => {
+  $("create").disabled = true;
+  $("wa").disabled = true;
+  try { await generate(); }
+  catch(e){
+    console.error(e);
+    setStatus("לא הצליח הפעם: " + (e && e.message ? e.message : e) + " — נסה שוב ב־Wi-Fi, ואם זה חוזר שלח צילום מסך.", true);
+  } finally { $("create").disabled = false; }
+});
+
+$("wa").addEventListener("click", async () => {
+  if (!videoBlob) return;
+  const file = new File([videoBlob], videoName, {type: videoBlob.type});
+  if (navigator.canShare && navigator.canShare({files:[file]})){
+    try { await navigator.share({files:[file], title:"הסרטון שלי"}); return; } catch(e){ if (e.name==="AbortError") return; }
+  }
+  window.open("https://wa.me/?text=" + encodeURIComponent("יצרתי סרטון על האייפון שלי 🎬"), "_blank");
+  setStatus("הדפדפן לא מאפשר לשלוח את הקובץ ישירות. הורד את הסרטון ושלח אותו בוואטסאפ מהגלריה/קבצים.");
+});
+</script>
+</body>
+</html>
