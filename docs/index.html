@@ -26,7 +26,7 @@ textarea{width:100%;min-height:84px;font-size:18px;border-radius:16px;border:1px
 </head>
 <body>
 <main>
-<div style="background:#12351f;border:1px solid #2e7d4f;border-radius:12px;padding:10px 14px;margin:10px 0;font-weight:800">גרסה v11 · חזרה לגרסה שעבדה + תיקון שחור</div>
+<div style="background:#12351f;border:1px solid #2e7d4f;border-radius:12px;padding:10px 14px;margin:10px 0;font-weight:800">גרסה v12 · איכות משופרת: פרומפט חד, 768px, תנועה חלקה</div>
 <h1 id="title">🎬 גנרטור סרטים</h1>
 <p class="sub" id="subtitle"></p>
 <div id="gpuBox" style="display:none;background:#101826;border:1px solid #2b4a7a;border-radius:16px;padding:14px;line-height:1.7;margin:14px 0"></div>
@@ -66,7 +66,7 @@ const IS_DESKTOP=!IS_IOS;
 const $=id=>document.getElementById(id);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let seconds=2,videoBlob=null,videoName="my-video.mp4";
-const framesFor=s=>IS_DESKTOP?s*8:({2:8,4:12,6:16,10:24}[s]||8);
+const framesFor=s=>IS_DESKTOP?s*12:({2:8,4:12,6:16,10:24}[s]||8);
 
 // ---------- IndexedDB ----------
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open("vg-db",1);
@@ -90,7 +90,7 @@ let benchGFLOPS=0,gpuDesc="",measuredFrameSec=0;
 try{measuredFrameSec=parseFloat(localStorage.getItem("vg-frame-sec")||"0")||0;}catch(e){}
 function updateEstimate(){const f=framesFor(seconds);
 if(IS_DESKTOP){
-let t="⏱ <b>זמן בנייה משוער לפי ה־GPU של המחשב שלך:</b><br>"+f+" פריימים (8 פריימים לשנייה).<br>";
+let t="⏱ <b>זמן בנייה משוער לפי ה־GPU של המחשב שלך:</b><br>"+f+" פריימים (12 פריימים לשנייה, תנועה חלקה).<br>";
 if(measuredFrameSec>0){t+="לפי מדידה אמיתית מהיצירה הקודמת ("+measuredFrameSec.toFixed(1)+" שניות לפריים): <b>"+fmtTime(f*measuredFrameSec+f/8+3)+"</b>.";}
 else if(benchGFLOPS>0){const lo=f*Math.max(0.5,450/benchGFLOPS),hi=f*Math.max(2,1800/benchGFLOPS);
 t+="לפי מבחן ה־GPU ("+Math.round(benchGFLOPS)+" GFLOPS): <b>"+fmtTime(lo)+" עד "+fmtTime(hi)+"</b>.<br>אחרי הפריים הראשון המדידה תהיה מדויקת והזמן יתעדכן חי.";}
@@ -100,7 +100,7 @@ $("estimate").innerHTML=t;return;}
 $("estimate").innerHTML="⏱ בפעם הראשונה המודל יורד (~400MB, כמה דקות ב־Wi-Fi).<br>היצירה: "+
 f+" פריימים בשלבים קטנים עם טעינה מחדש אוטומטית, "+fmtTime(f*8)+" עד "+fmtTime(f*20)+".";}
 function initDeviceText(){
-if(IS_DESKTOP){OUT=512;
+if(IS_DESKTOP){OUT=768;
 $("title").textContent="🎬 גנרטור סרטים על המחשב";
 $("subtitle").textContent="הסרטון נוצר על ה־GPU של המחשב שלך (Chrome / Edge). נמדוד את מהירות ה־GPU, נחשב כמה זמן הבנייה תיקח, ונעדכן את הזמן חי תוך כדי יצירה.";
 $("create").textContent="▶ צור סרטון על המחשב";
@@ -124,13 +124,14 @@ const bar=$("bar");bar.hidden=false;bar.value=Math.round(100*(step-1)/total);}
 
 // ---------- Hebrew -> English ----------
 const DICT={"שועל":"fox","כתום":"orange","רץ":"running","על":"on","גגות":"rooftops","בשקיעה":"at sunset","שקיעה":"sunset","ילד":"boy","ילדה":"girl","איש":"man","אישה":"woman","לוחם":"warrior","חרב":"sword","אש":"fire","מים":"water","רוח":"wind","ברק":"lightning","עיר":"city","יער":"forest","ים":"sea","הר":"mountain","שלג":"snow","גשם":"rain","לילה":"night","שמש":"sun","ירח":"moon","כוכבים":"stars","דרקון":"dragon","סוס":"horse","כלב":"dog","חתול":"cat","ציפור":"bird","פרחים":"flowers","גן":"garden","בית":"house","רחוב":"street","גשר":"bridge","טירה":"castle","קרב":"battle","חברים":"friends","אהבה":"love","לב":"heart","שמיים":"sky","עננים":"clouds","זהב":"golden","אדום":"red","כחול":"blue","ירוק":"green","שחור":"black","לבן":"white","יפה":"beautiful","גדול":"big","קטן":"small","מהיר":"fast","עף":"flying","שוחה":"swimming","רוקד":"dancing","שר":"singing","מחייך":"smiling","בוכה":"crying","נלחם":"fighting","קופץ":"jumping","אנימה":"anime","סרט":"movie","קסם":"magic","כוח":"power","גיבור":"hero","מלך":"king","מלכה":"queen","נסיכה":"princess","אביר":"knight","שודד":"pirate","חלל":"space","רובוט":"robot","מכונית":"car","מטוס":"airplane","ספינה":"ship"};
+const QUALITY=", masterpiece, ultra detailed, sharp focus, clean anatomy, correct proportions, beautiful face, cinematic lighting, rich vibrant colors, high quality anime film still";
 function toEnglishPrompt(text){
-if(!/[\u0590-\u05FF]/.test(text))return text;
+if(!/[\u0590-\u05FF]/.test(text))return text+QUALITY;
 const out=[];
 for(const w of text.replace(/[^\u0590-\u05FF\s]/g," ").split(/\s+/).filter(Boolean)){
 const c=w.replace(/^[והבכלמש]/,"");
 if(DICT[w])out.push(DICT[w]);else if(DICT[c])out.push(DICT[c]);}
-return (out.length?out.join(" "):"a beautiful scene")+", cinematic anime style, vibrant colors, detailed";}
+return (out.length?out.join(" "):"a beautiful scene")+", cinematic anime style"+QUALITY;}
 
 // ---------- CLIP tokenizer ----------
 async function tokenize(prompt){
@@ -286,8 +287,12 @@ function decodeToCanvas(img,full,fctx){
 const plane=512*512,px=fctx.createImageData(512,512);
 let mn=255,mx=0,sum=0;
 for(let i=0;i<plane;i++){
+const rgb=[0,1,2].map(c=>predVal(img,c*plane+i)*255);
+const avg=(rgb[0]+rgb[1]+rgb[2])/3;
 for(let c=0;c<3;c++){
-const v=Math.max(0,Math.min(255,Math.round(predVal(img,c*plane+i)*255)));
+let x=avg+(rgb[c]-avg)*1.18;              // saturation
+x=(x-128)*1.08+128+4;                     // contrast + slight lift
+const v=Math.max(0,Math.min(255,Math.round(x)));
 px.data[i*4+c]=v;if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;}
 px.data[i*4+3]=255;}
 fctx.putImageData(px,0,0);
@@ -372,13 +377,19 @@ for(const c of ["video/mp4;codecs=avc1","video/mp4","video/webm;codecs=vp9","vid
 if(window.MediaRecorder&&MediaRecorder.isTypeSupported(c)){mime=c;break;}
 if(!mime||!canvas.captureStream)throw new Error("הדפדפן לא תומך בהקלטת וידאו. נסה ב־Safari מעודכן.");
 videoName=mime.startsWith("video/mp4")?"my-video.mp4":"my-video.webm";
-const rec=new MediaRecorder(canvas.captureStream(fps),{mimeType:mime,videoBitsPerSecond:2000000});
+const rec=new MediaRecorder(canvas.captureStream(fps),{mimeType:mime,videoBitsPerSecond:IS_DESKTOP?5000000:2000000});
 const chunks=[];rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
 const done=new Promise(r=>rec.onstop=r);
 rec.start(200);
+let prev=null;
 for(const b of frameBlobs){
-const bmp=await createImageBitmap(b);ctx.drawImage(bmp,0,0,OUT,OUT);
-if(bmp.close)bmp.close();await sleep(1000/fps);}
+const bmp=await createImageBitmap(b);
+if(prev&&IS_DESKTOP){for(let k=1;k<=3;k++){ctx.globalAlpha=1;ctx.drawImage(prev,0,0,OUT,OUT);
+ctx.globalAlpha=k/4;ctx.drawImage(bmp,0,0,OUT,OUT);await sleep(1000/fps/4);}ctx.globalAlpha=1;}
+ctx.drawImage(bmp,0,0,OUT,OUT);
+if(prev&&prev.close)prev.close();prev=bmp;
+await sleep(prev&&IS_DESKTOP?1000/fps/4:1000/fps);}
+if(prev&&prev.close)prev.close();
 await sleep(1000/fps);rec.stop();await done;
 return new Blob(chunks,{type:mime.split(";")[0]});}
 
@@ -484,7 +495,7 @@ for(const [name,label] of groups)await downloadGroup(name,label);
 setStatus(missing>0?"המודל ירד ונשמר במחשב. מתחיל יצירה…":"המודל כבר שמור במחשב. מתחיל יצירה…");}
 
 async function desktopGenerate(idea){
-const frames=framesFor(seconds),fps=8;
+const frames=framesFor(seconds),fps=12;
 const prompt=toEnglishPrompt(idea);
 $("promptUsed").textContent="הפרומפט באנגלית: "+prompt;
 if(!benchGFLOPS)await runBenchmark();       // measure GPU BEFORE generation
@@ -535,7 +546,14 @@ const vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64]
 if(f===0)logStats("vae image f0",vout.image.data,true);
 const st=decodeToCanvas(vout.image.data,full,fctx);
 if(st.black)blackCount++;
-frameBlobs.push(await new Promise(r=>full.toBlob(r,"image/jpeg",0.88)));
+const up=document.createElement("canvas");up.width=768;up.height=768;
+const uctx=up.getContext("2d");uctx.imageSmoothingEnabled=true;uctx.imageSmoothingQuality="high";
+try{uctx.filter="contrast(1.05) saturate(1.1) brightness(1.02)";}catch(e){}
+uctx.drawImage(full,0,0,768,768);
+try{uctx.filter="none";}catch(e){}
+uctx.globalAlpha=0.18;uctx.globalCompositeOperation="overlay";uctx.drawImage(full,0,0,768,768);
+uctx.globalAlpha=1;uctx.globalCompositeOperation="source-over";
+frameBlobs.push(await new Promise(r=>up.toBlob(r,"image/jpeg",0.92)));
 $("stage").innerHTML="";const im=document.createElement("img");
 im.src=URL.createObjectURL(frameBlobs[f]);$("stage").appendChild(im);
 setStatus("🖼 פענוח פריים "+(f+1)+" מתוך "+frames);}
