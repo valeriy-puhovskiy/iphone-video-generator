@@ -272,12 +272,39 @@ intraOpNumThreads:1,
 externalData:[{path:FILES[group][1],data:new Uint8Array(data)}]});}
 
 
+
+// ---------- universal CPU fallback: ANY WebGPU error or NaN -> WASM ----------
+const liveSessions={};
+async function releaseSession(group){const e=liveSessions[group];
+if(e){try{await e.session.release();}catch(err){}delete liveSessions[group];}}
+async function runStageModel(group,labelHe,inputs,validate){
+let entry=liveSessions[group];
+if(!entry){entry={provider:"webgpu",session:null};liveSessions[group]=entry;}
+if(entry.provider==="webgpu"){
+try{
+if(!entry.session)entry.session=await makeSession(group,"webgpu");
+const out=await entry.session.run(inputs);
+if(validate&&!validate(out))throw new Error("NaN");
+return{out,provider:"webgpu"};
+}catch(e){
+debugLines.push("fallback: "+group+" webgpu failed ("+String(e&&e.message?e.message:e).slice(0,120)+") -> wasm CPU");
+const el=$("debugStats");if(el)el.textContent=debugLines.join("\n");
+setStatus("⚠ "+labelHe+" על ה־GPU נכשל. עובר אוטומטית למצב CPU — איטי יותר, אבל עובד. מודד זמן מחדש…",true);
+await releaseSession(group);
+entry={provider:"wasm",session:null};liveSessions[group]=entry;}}
+if(!entry.session)entry.session=await makeSession(group,"wasm");
+const out=await entry.session.run(inputs);
+if(validate&&!validate(out))throw new Error(labelHe+" החזיר NaN גם במצב CPU");
+return{out,provider:"wasm"};}
+
 // ---------- frame stats / black detection ----------
 const debugLines=[];
-function hasNaN(arr,isF16){for(let i=0;i<arr.length;i++){const v=isF16?f16ToF32(arr[i]):arr[i];if(!isFinite(v))return true;}return false;}
+function hasNaN(arr,isF16){const raw=isF16&&arr instanceof Uint16Array;for(let i=0;i<arr.length;i++){const v=raw?f16ToF32(arr[i]):arr[i];if(!isFinite(v))return true;}return false;}
+function predVal(arr,i){return arr instanceof Uint16Array?f16ToF32(arr[i]):arr[i];}
 function logStats(label,arr,isF16){
 let mn=Infinity,mx=-Infinity,sum=0,n=arr.length,step=Math.max(1,(n/65536)|0),cnt=0;
-for(let i=0;i<n;i+=step){const v=isF16?f16ToF32(arr[i]):arr[i];
+const raw=isF16&&arr instanceof Uint16Array;
+for(let i=0;i<n;i+=step){const v=raw?f16ToF32(arr[i]):arr[i];
 if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;cnt++;}
 const mean=sum/cnt;
 debugLines.push(label+": min="+mn.toFixed(4)+" max="+mx.toFixed(4)+" mean="+mean.toFixed(4));
@@ -288,7 +315,7 @@ const plane=512*512,px=fctx.createImageData(512,512);
 let mn=255,mx=0,sum=0;
 for(let i=0;i<plane;i++){
 for(let c=0;c<3;c++){
-const v=Math.max(0,Math.min(255,Math.round(f16ToF32(img[c*plane+i])*255)));
+const v=Math.max(0,Math.min(255,Math.round(predVal(img,c*plane+i)*255)));
 px.data[i*4+c]=v;if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;}
 px.data[i*4+3]=255;}
 fctx.putImageData(px,0,0);
@@ -317,13 +344,12 @@ else if(stage.id==="dl-unet")await downloadGroup("unet","מנוע היצירה")
 else if(stage.id==="dl-vae")await downloadGroup("vae","מפענח התמונה");
 else if(stage.id==="clip"){
 const ids=await tokenize(job.prompt);
-const clip=await makeSession("clip");
-const out=await clip.run({input_ids:new ort.Tensor("int32",ids,[1,77])});
+const {out}=await runStageModel("clip","מבין הטקסט",{input_ids:new ort.Tensor("int32",ids,[1,77])},o=>!hasNaN(o.encoder_hidden_states.data,false));
 const f32=out.encoder_hidden_states.data;
 const emb=new Uint16Array(f32.length);
 for(let i=0;i<f32.length;i++)emb[i]=f32ToF16(f32[i]);
 await kvSet("emb",emb);
-try{await clip.release();}catch(e){}}
+await releaseSession("clip");}
 else if(stage.id==="frame"){
 const f=stage.frame,N=4*64*64;
 const emb=await kvGet("emb");
@@ -332,31 +358,30 @@ const t=job.frames===1?0:f/(job.frames-1);
 const ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
 const noise=new Float32Array(N),sample=new Uint16Array(N);
 for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise[i]);}
-const unet=await makeSession("unet");
-const out=await unet.run({
+const {out}=await runStageModel("unet","מנוע היצירה",{
 sample:new ort.Tensor("float16",sample,[1,4,64,64]),
 timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
-encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])},o=>!hasNaN(o.noise_pred.data,true));
 const pred=out.noise_pred.data,latent=new Uint16Array(N);
-for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*f16ToF32(pred[i]));
+for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*predVal(pred,i));
 await kvSet("latent-"+f,latent);
-try{await unet.release();}catch(e){}}
+await releaseSession("unet");}
 else if(stage.id==="decode"){
-const vae=await makeSession("vae");
+let vaeProvider="webgpu";
 const full=document.createElement("canvas");full.width=512;full.height=512;
 const fctx=full.getContext("2d");
 const canvas=document.createElement("canvas");canvas.width=OUT;canvas.height=OUT;
 const ctx=canvas.getContext("2d");
 for(let f=stage.frame;f<Math.min(stage.frame+2,job.frames);f++){
 const latent=await kvGet("latent-"+f);
-const out=await vae.run({latent:new ort.Tensor("float16",latent,[1,4,64,64])});
+const {out,provider}=await runStageModel("vae","מפענח התמונה",{latent:new ort.Tensor("float16",latent,[1,4,64,64])},o=>!hasNaN(o.image.data,true));vaeProvider=provider;
 logStats("vae image f"+f,out.image.data,true);
 const st=decodeToCanvas(out.image.data,full,fctx);
 if(st.black)throw new Error("הפריים יצא שחור (max="+st.max+", mean="+st.mean.toFixed(2)+"). פתח 'פרטי בדיקה' ושלח צילום מסך.");
 ctx.drawImage(full,0,0,OUT,OUT);
 const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));
 await kvSet("frame-"+f,blob);await kvDel("latent-"+f);}
-try{await vae.release();}catch(e){}}
+await releaseSession("vae");}
 else if(stage.id==="assemble"){
 const blobs=[];
 for(let f=0;f<job.frames;f++)blobs.push(await kvGet("frame-"+f));
@@ -493,13 +518,12 @@ updateEstimate();                            // estimate shown before full gener
 await ensureModelDesktop();
 const ids=await tokenize(prompt);
 setStatus("מבין את הרעיון…");
-const clip=await makeSession("clip");
-const cout=await clip.run({input_ids:new ort.Tensor("int32",ids,[1,77])});
+const {out:cout}=await runStageModel("clip","מבין הטקסט",{input_ids:new ort.Tensor("int32",ids,[1,77])},o=>!hasNaN(o.encoder_hidden_states.data,false));
 const emb=new Uint16Array(cout.encoder_hidden_states.data.length);
 for(let i=0;i<emb.length;i++)emb[i]=f32ToF16(cout.encoder_hidden_states.data[i]);
-try{await clip.release();}catch(e){}
-setStatus("טוען את מנוע היצירה על ה־GPU…");
-let unet=await makeSession("unet"),unetProvider="webgpu";
+await releaseSession("clip");
+setStatus("טוען את מנוע היצירה…");
+let unetProvider="webgpu";
 const seedA=(Math.random()*1e9)|0,seedB=(Math.random()*1e9)|0,N=4*64*64;
 const noiseA=gaussian(seedA,N),noiseB=gaussian(seedB,N);
 const full=document.createElement("canvas");full.width=512;full.height=512;
@@ -510,22 +534,13 @@ const ft0=performance.now();
 const t=frames===1?0:f/(frames-1),ca=Math.cos(t*Math.PI/2),cb=Math.sin(t*Math.PI/2);
 const noise=new Float32Array(N),sample=new Uint16Array(N);
 for(let i=0;i<N;i++){noise[i]=ca*noiseA[i]+cb*noiseB[i];sample[i]=f32ToF16(noise[i]);}
-const out=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
+const {out,provider}=await runStageModel("unet","מנוע היצירה",{sample:new ort.Tensor("float16",sample,[1,4,64,64]),
 timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
-encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
+encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])},o=>!hasNaN(o.noise_pred.data,true));
+unetProvider=provider;
 let pred=out.noise_pred.data;
-if(hasNaN(pred,true)&&unetProvider==="webgpu"){
-logStats("unet pred f"+f+" GPU NaN",pred,true);
-setStatus("⚠ ה־GPU החזיר תוצאה שבורה (NaN). עובר אוטומטית למצב CPU — איטי יותר, אבל עובד. מודד זמן מחדש…",true);
-try{await unet.release();}catch(e){}
-unet=await makeSession("unet","wasm");unetProvider="wasm";
-debugLines.push("fallback: unet wasm CPU");$("debugStats").textContent=debugLines.join("\n");
-const out2=await unet.run({sample:new ort.Tensor("float16",sample,[1,4,64,64]),
-timestep:new ort.Tensor("float32",new Float32Array([999]),[1]),
-encoder_hidden_states:new ort.Tensor("float16",emb,[1,77,768])});
-pred=out2.noise_pred.data;}
 const latent=new Uint16Array(N);
-for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*f16ToF32(pred[i]));
+for(let i=0;i<N;i++)latent[i]=f32ToF16(14.642590522766113*noise[i]-14.579278945922852*predVal(pred,i));
 if(f===0){logStats("clip emb",cout.encoder_hidden_states.data,false);
 logStats("unet pred f0 ("+unetProvider+")",pred,true);logStats("latent f0",latent,true);}
 latents.push(latent);
@@ -538,17 +553,13 @@ const bar=$("bar");bar.hidden=false;bar.value=Math.round(100*(f+1)/frames);
 $("stage").innerHTML="<div>יוצר פריימים על ה־GPU… "+(f+1)+"/"+frames+"</div>";
 setStatus("🎞 פריים "+(f+1)+" מתוך "+frames+" · פריים ראשון נמדד: "+frameTimes[0].toFixed(1)+" שניות · ממוצע "+avg.toFixed(1)+" שניות לפריים<br>עברו "+fmtTime(elapsed)+" · <b>נותרו "+fmtTime(remaining)+"</b> (מחושב מהמדידה האמיתית על ה־GPU שלך)");
 updateEstimate();}
-try{await unet.release();}catch(e){}
+await releaseSession("unet");
 setStatus("מפענח את הפריימים לתמונות…");
-let vae=await makeSession("vae"),vaeProvider="webgpu";
+let vaeProvider="webgpu";
 let blackCount=0;
 for(let f=0;f<frames;f++){
-let vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});
-if((hasNaN(vout.image.data,true))&&vaeProvider==="webgpu"){
-setStatus("⚠ המפענח על ה־GPU החזיר NaN. עובר למצב CPU…",true);
-try{await vae.release();}catch(e){}
-vae=await makeSession("vae","wasm");vaeProvider="wasm";
-vout=await vae.run({latent:new ort.Tensor("float16",latents[f],[1,4,64,64])});}
+const {out:vout,provider:vp}=await runStageModel("vae","מפענח התמונה",{latent:new ort.Tensor("float16",latents[f],[1,4,64,64])},o=>!hasNaN(o.image.data,true));
+vaeProvider=vp;
 if(f===0)logStats("vae image f0 ("+vaeProvider+")",vout.image.data,true);
 const st=decodeToCanvas(vout.image.data,full,fctx);
 if(st.black)blackCount++;
@@ -556,7 +567,7 @@ frameBlobs.push(await new Promise(r=>full.toBlob(r,"image/jpeg",0.88)));
 $("stage").innerHTML="";const im=document.createElement("img");
 im.src=URL.createObjectURL(frameBlobs[f]);$("stage").appendChild(im);
 setStatus("🖼 פענוח פריים "+(f+1)+" מתוך "+frames);}
-try{await vae.release();}catch(e){}
+await releaseSession("vae");
 if(blackCount===frames)throw new Error("כל הפריימים יצאו שחורים. פתח למטה 'פרטי בדיקה (debug)' ושלח צילום מסך של המספרים.");
 if(blackCount>0)setStatus("⚠ "+blackCount+" פריימים יצאו שחורים מתוך "+frames+".",true);
 setStatus("מחבר את הפריימים לסרטון…");
