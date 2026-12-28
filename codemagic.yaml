@@ -35,3 +35,53 @@ workflows:
           ls -lh IPhoneVideoGenerator-unsigned.ipa
     artifacts:
       - IPhoneVideoGenerator-unsigned.ipa
+
+  quality-proof:
+    name: Quality proof - fox cub clip, same phone model/settings
+    instance_type: mac_mini_m2
+    max_build_duration: 180
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build stable-diffusion.cpp with Metal
+        script: |
+          brew install cmake ninja ffmpeg
+          git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp sd.cpp
+          cmake -S sd.cpp -B sd.cpp/build -G Ninja -DSD_METAL=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build sd.cpp/build --config Release -j 4
+          ./sd.cpp/build/bin/sd-cli --help | head -80
+      - name: Download pinned model bundle (~6 GB)
+        script: |
+          mkdir -p models clips
+          BASE="https://huggingface.co/jc-builds/Wan2.2-TI2V-5B-Turbo-iOS/resolve/356b4e84976270f41796baa42326c968bdd4ceb7"
+          curl -L --fail -o models/Wan2_2-TI2V-5B-Turbo-Q4_K_S.gguf "$BASE/Wan2_2-TI2V-5B-Turbo-Q4_K_S.gguf"
+          curl -L --fail -o models/umt5-xxl-encoder-Q3_K_S.gguf "$BASE/umt5-xxl-encoder-Q3_K_S.gguf"
+          curl -L --fail -o models/taew2_2.safetensors "$BASE/taew2_2.safetensors"
+          ls -lh models
+      - name: Generate fox cub segments (480x832, 65f, 8 steps, cfg 1.0)
+        script: |
+          run_clip () {
+            NAME="$1"; SEED="$2"; PROMPT="$3"
+            ./sd.cpp/build/bin/sd-cli -M vid_gen \
+              --diffusion-model models/Wan2_2-TI2V-5B-Turbo-Q4_K_S.gguf \
+              --t5xxl models/umt5-xxl-encoder-Q3_K_S.gguf \
+              --taesd models/taew2_2.safetensors \
+              -p "$PROMPT" -W 480 -H 832 \
+              --video-frames 65 --fps 16 \
+              --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed "$SEED" \
+              -o "clips/$NAME.mp4"
+          }
+          BASE="a small red fox cub on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic"
+          run_clip seg1 42 "$BASE, the fox cub runs across the roof chasing fireflies, tracking shot"
+          run_clip seg2 43 "$BASE, the fox cub leaps over a chimney after a firefly, slow motion"
+          run_clip seg3 44 "$BASE, the fox cub jumps between rooftops following fireflies, city lights below"
+          run_clip seg4 45 "$BASE, the fox cub sits at the edge of the roof looking at the city at dusk, fireflies drifting, calm"
+          ls -lh clips
+      - name: Join segments into 15 second clip
+        script: |
+          printf "file 'seg1.mp4'\nfile 'seg2.mp4'\nfile 'seg3.mp4'\nfile 'seg4.mp4'\n" > clips/list.txt
+          ffmpeg -y -f concat -safe 0 -i clips/list.txt -t 15 -c:v libx264 -pix_fmt yuv420p clips/fox-cub-roof-15s.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 clips/fox-cub-roof-15s.mp4
+    artifacts:
+      - clips/fox-cub-roof-15s.mp4
+      - clips/seg*.mp4
