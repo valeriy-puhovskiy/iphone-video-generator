@@ -73,15 +73,15 @@ workflows:
           }
           BASE="a small red fox cub on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic"
           run_clip seg1 42 "$BASE, the fox cub runs across the roof chasing fireflies, tracking shot"
-          run_clip seg2 43 "$BASE, the fox cub leaps over a chimney after a firefly, slow motion"
-          run_clip seg3 44 "$BASE, the fox cub jumps between rooftops following fireflies, city lights below"
-          run_clip seg4 45 "$BASE, the fox cub sits at the edge of the roof looking at the city at dusk, fireflies drifting, calm"
+          echo "seg2 omitted: single-segment quality proof"
+          echo "seg3 omitted: single-segment quality proof"
+          echo "seg4 omitted: single-segment quality proof"
           ls -lh clips
-      - name: Join segments into 15 second clip
+      - name: Publish single segment proof clip
         script: |
           printf "file 'seg1.mp4'\nfile 'seg2.mp4'\nfile 'seg3.mp4'\nfile 'seg4.mp4'\n" > clips/list.txt
-          ffmpeg -y -f concat -safe 0 -i clips/list.txt -t 15 -c:v libx264 -pix_fmt yuv420p clips/fox-cub-roof-15s.mp4
-          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 clips/fox-cub-roof-15s.mp4
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/fox-cub-proof-seg1.mp4
+          ls -lh clips
     artifacts:
-      - clips/fox-cub-roof-15s.mp4
+      - clips/fox-cub-proof-seg1.mp4
       - clips/seg*.mp4
