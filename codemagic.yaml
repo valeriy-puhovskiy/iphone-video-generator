@@ -79,9 +79,9 @@ workflows:
           ls -lh clips
       - name: Publish single segment proof clip
         script: |
-          printf "file 'seg1.mp4'\nfile 'seg2.mp4'\nfile 'seg3.mp4'\nfile 'seg4.mp4'\n" > clips/list.txt
-          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/fox-cub-proof-seg1.mp4
+          test -f clips/seg1.mp4
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/seg1.mp4
           ls -lh clips
     artifacts:
-      - clips/fox-cub-proof-seg1.mp4
-      - clips/seg*.mp4
+      - clips/seg1.mp4
+       
