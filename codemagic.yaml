@@ -168,3 +168,52 @@ workflows:
       - clips/turbo-i2v.mp4
       - clips/standard-i2v.mp4
       - clips/timing.txt
+
+  quality-turbo-i2v:
+    name: Quality Turbo i2v only - 256x448, 17f, tiny VAE (free minutes)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+    scripts:
+      - name: Get prebuilt sd-cli
+        script: |
+          set -e
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          mkdir -p models clips
+          curl -L --fail -o sd.zip "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-Darwin-macOS-26.7.3-arm64.zip"
+          rm -rf sd-bin && mkdir sd-bin && unzip -q sd.zip -d sd-bin
+          SD=$(find sd-bin -name sd-cli -type f | head -1)
+          chmod +x "$SD"; xattr -dr com.apple.quarantine sd-bin || true
+          "$SD" --help > sd-help.txt 2>&1
+          echo "$SD" > sd-cli.path
+      - name: Download Turbo + tiny VAE
+        script: |
+          set -e
+          TURBO="https://huggingface.co/jc-builds/Wan2.2-TI2V-5B-Turbo-iOS/resolve/356b4e84976270f41796baa42326c968bdd4ceb7"
+          curl -L --fail -o models/turbo.gguf "$TURBO/Wan2_2-TI2V-5B-Turbo-Q4_K_S.gguf" &
+          curl -L --fail -o models/umt5.gguf "$TURBO/umt5-xxl-encoder-Q3_K_S.gguf" &
+          curl -L --fail -o models/taew2_2.safetensors "$TURBO/taew2_2.safetensors" &
+          wait
+          test -f models/turbo.gguf && test -f models/umt5.gguf && test -f models/taew2_2.safetensors
+          ls -lh models
+      - name: "Good start frame 256x448, 5f, tiny VAE"
+        script: |
+          set -e
+          SD=$(cat sd-cli.path); S=$(date +%s)
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --taesd models/taew2_2.safetensors -p "a cute small red fox cub with big amber eyes and fluffy fur sitting on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic, highly detailed" -W 256 -H 448 --video-frames 5 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/fox-still.mp4
+          ffmpeg -y -v error -i clips/fox-still.mp4 -vf "select='eq(n\\,2)'" -vframes 1 clips/fox-start.png
+          E=$(date +%s); echo "still_seconds=$((E-S))" | tee clips/timing.txt
+          ls -lh clips
+      - name: "Turbo image-to-video 256x448, 17f, 8 steps, cfg 1.0, tiny VAE"
+        script: |
+          set -e
+          SD=$(cat sd-cli.path); S=$(date +%s)
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --taesd models/taew2_2.safetensors --init-img clips/fox-start.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -W 256 -H 448 --video-frames 17 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/turbo-i2v.mp4
+          E=$(date +%s); echo "turbo_i2v_seconds=$((E-S))" | tee -a clips/timing.txt
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/turbo-i2v.mp4
+          cat clips/timing.txt; ls -lh clips
+    artifacts:
+      - clips/fox-start.png
+      - clips/turbo-i2v.mp4
+      - clips/timing.txt
