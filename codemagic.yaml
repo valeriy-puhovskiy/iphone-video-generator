@@ -134,7 +134,7 @@ workflows:
           set -e
           SD=$(cat sd-cli.path)
           S=$(date +%s)
-          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling -p "a cute small red fox cub with big amber eyes and fluffy fur sitting on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic, highly detailed" -W 352 -H 608 --video-frames 5 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/fox-still.mp4
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling --vae-tiling -p "a cute small red fox cub with big amber eyes and fluffy fur sitting on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic, highly detailed" -W 352 -H 608 --video-frames 5 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/fox-still.mp4
           ffmpeg -y -v error -i clips/fox-still.mp4 -vf "select='eq(n\\,2)'" -vframes 1 clips/fox-start.png
           ffmpeg -y -v error -i clips/fox-start.png -vf scale=256:448 clips/fox-start-256.png
           E=$(date +%s); echo "still_seconds=$((E-S))" | tee clips/timing.txt
@@ -144,7 +144,7 @@ workflows:
           set -e
           SD=$(cat sd-cli.path)
           S=$(date +%s)
-          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling --init-img clips/fox-start.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -W 352 -H 608 --video-frames 33 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/turbo-i2v.mp4
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling --vae-tiling --init-img clips/fox-start.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -W 352 -H 608 --video-frames 33 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/turbo-i2v.mp4
           E=$(date +%s); echo "turbo_i2v_seconds=$((E-S))" | tee -a clips/timing.txt
           ls -lh clips
       - name: "2) Standard non-Turbo Wan 5B i2v 256x448, 33f, 20 steps, cfg 5.0, full VAE"
@@ -152,7 +152,7 @@ workflows:
           set -e
           SD=$(cat sd-cli.path)
           S=$(date +%s)
-          "$SD" -M vid_gen --diffusion-model models/standard.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling --init-img clips/fox-start-256.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -n "blurry, deformed, distorted face, extra legs, watermark, text, low quality" -W 256 -H 448 --video-frames 33 --fps 16 --steps 20 --cfg-scale 5.0 --flow-shift 5.0 --seed 42 -o clips/standard-i2v.mp4
+          "$SD" -M vid_gen --diffusion-model models/standard.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --vae-tiling --vae-tiling --init-img clips/fox-start-256.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -n "blurry, deformed, distorted face, extra legs, watermark, text, low quality" -W 256 -H 448 --video-frames 33 --fps 16 --steps 20 --cfg-scale 5.0 --flow-shift 5.0 --seed 42 -o clips/standard-i2v.mp4
           E=$(date +%s); echo "standard_i2v_seconds=$((E-S))" | tee -a clips/timing.txt
           ls -lh clips
       - name: Publish compare artifacts
