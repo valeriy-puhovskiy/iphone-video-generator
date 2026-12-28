@@ -85,3 +85,86 @@ workflows:
     artifacts:
       - clips/seg1.mp4
        
+
+  quality-compare:
+    name: Quality compare - Turbo i2v vs standard Wan 5B i2v (free minutes)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Get prebuilt sd-cli (fallback build from source)
+        script: |
+          set -e
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          mkdir -p models clips
+          curl -L --fail -o sd.zip "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-Darwin-macOS-26.7.3-arm64.zip"
+          rm -rf sd-bin && mkdir sd-bin && unzip -q sd.zip -d sd-bin
+          find sd-bin -type f | head -20
+          SD=$(find sd-bin -name sd-cli -type f | head -1)
+          chmod +x "$SD" || true
+          xattr -dr com.apple.quarantine sd-bin || true
+          if "$SD" --help > sd-help.txt 2>&1; then
+            echo "prebuilt sd-cli OK: $SD"
+          else
+            echo "prebuilt sd-cli failed, building from source"
+            cat sd-help.txt || true
+            brew install cmake ninja
+            git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp sd.cpp
+            cmake -S sd.cpp -B sd.cpp/build -G Ninja -DSD_METAL=ON -DCMAKE_BUILD_TYPE=Release
+            cmake --build sd.cpp/build --config Release -j 4
+            SD=./sd.cpp/build/bin/sd-cli
+            "$SD" --help > sd-help.txt 2>&1
+          fi
+          echo "$SD" > sd-cli.path
+          grep -E "init-img|vae|diffusion-fa|cfg-scale" sd-help.txt | head -20
+      - name: Download Turbo + standard Wan 5B + full VAE
+        script: |
+          set -e
+          TURBO="https://huggingface.co/jc-builds/Wan2.2-TI2V-5B-Turbo-iOS/resolve/356b4e84976270f41796baa42326968bdd4ceb7"
+          STD="https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/main"
+          curl -L --fail -o models/turbo.gguf "$TURBO/Wan2_2-TI2V-5B-Turbo-Q4_K_S.gguf" &
+          curl -L --fail -o models/umt5.gguf "$TURBO/umt5-xxl-encoder-Q3_K_S.gguf" &
+          curl -L --fail -o models/standard.gguf "$STD/Wan2.2-TI2V-5B-Q4_K_S.gguf" &
+          curl -L --fail -o models/wan2.2_vae.safetensors "$STD/VAE/Wan2.2_VAE.safetensors" &
+          wait
+          ls -lh models
+      - name: "Good start frame: Turbo + full VAE, 352x608, 5f"
+        script: |
+          set -e
+          SD=$(cat sd-cli.path)
+          S=$(date +%s)
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa -p "a cute small red fox cub with big amber eyes and fluffy fur sitting on a tiled house roof at sunset, glowing fireflies around, warm orange sky, chimneys, cinematic, highly detailed" -W 352 -H 608 --video-frames 5 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/fox-still.mp4
+          ffmpeg -y -v error -i clips/fox-still.mp4 -vf "select='eq(n\\,2)'" -vframes 1 clips/fox-start.png
+          ffmpeg -y -v error -i clips/fox-start.png -vf scale=256:448 clips/fox-start-256.png
+          E=$(date +%s); echo "still_seconds=$((E-S))" | tee clips/timing.txt
+          ls -lh clips
+      - name: "1) Turbo image-to-video 352x608, 33f, 8 steps, cfg 1.0"
+        script: |
+          set -e
+          SD=$(cat sd-cli.path)
+          S=$(date +%s)
+          "$SD" -M vid_gen --diffusion-model models/turbo.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --init-img clips/fox-start.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -W 352 -H 608 --video-frames 33 --fps 16 --steps 8 --cfg-scale 1.0 --flow-shift 3.0 --seed 42 -o clips/turbo-i2v.mp4
+          E=$(date +%s); echo "turbo_i2v_seconds=$((E-S))" | tee -a clips/timing.txt
+          ls -lh clips
+      - name: "2) Standard non-Turbo Wan 5B i2v 256x448, 33f, 20 steps, cfg 5.0, full VAE"
+        script: |
+          set -e
+          SD=$(cat sd-cli.path)
+          S=$(date +%s)
+          "$SD" -M vid_gen --diffusion-model models/standard.gguf --t5xxl models/umt5.gguf --vae models/wan2.2_vae.safetensors --diffusion-fa --init-img clips/fox-start-256.png -p "a cute small red fox cub on a tiled house roof at sunset, glowing fireflies drifting around, the fox cub gently wags its tail and looks around, warm orange sky, chimneys, cinematic, highly detailed, slow camera push in" -n "blurry, deformed, distorted face, extra legs, watermark, text, low quality" -W 256 -H 448 --video-frames 33 --fps 16 --steps 20 --cfg-scale 5.0 --flow-shift 5.0 --seed 42 -o clips/standard-i2v.mp4
+          E=$(date +%s); echo "standard_i2v_seconds=$((E-S))" | tee -a clips/timing.txt
+          ls -lh clips
+      - name: Publish compare artifacts
+        script: |
+          set -e
+          for f in clips/fox-start.png clips/turbo-i2v.mp4 clips/standard-i2v.mp4; do test -f "$f"; done
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/turbo-i2v.mp4
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 clips/standard-i2v.mp4
+          cat clips/timing.txt
+          ls -lh clips
+    artifacts:
+      - clips/fox-start.png
+      - clips/turbo-i2v.mp4
+      - clips/standard-i2v.mp4
+      - clips/timing.txt
